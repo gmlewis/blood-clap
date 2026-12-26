@@ -103,7 +103,7 @@ tools/install_plugin.sh ~/Documents/SoundMatch/SoundMatch-pluck-wav.source/dist/
 `SoundMatch-bell-wav.clap` and `SoundMatch-pluck-wav.clap` (trained on `testdata/bell.wav` and
 `testdata/pluck.wav`) are already installed in `~/Library/Audio/Plug-Ins/CLAP` locally and on
 `glenn-macm2pro`. In Bitwig: rescan plugins, add **SoundMatch …** on an instrument track, play
-notes (key 60 = learned pitch, others transpose), and tweak the 24 knobs. Plugins pass
+notes (standard tuning: C4 = 261.63 Hz, A4 = 440 Hz; the learned pitch lands on its nearest MIDI key — bell on C5, pluck on A3 — and transposes cleanly across the keyboard), and tweak the 24 knobs. Plugins pass
 `clap-validator` (35/44; 0 failed, 9 skipped optional extensions) and the standalone host.
 
 Without a DAW, open the plugin in **CLAP Harness.app** and use its knobs, keyboard and state

@@ -3,5 +3,4 @@
 *.o
 *.a
 /exports/
-/SoundMatch.app
-/CLAP Harness.app
+/*.app

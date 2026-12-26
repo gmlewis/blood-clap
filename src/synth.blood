@@ -253,6 +253,9 @@ pub fn Patch.from_norm(p: [f32], sr_in: f32) -> Patch {
 pub struct SynthState {
     pub sample_rate: f32
     pub freq_hz: f32
+    /// Transposition factor from the learned base frequency to the played MIDI note; scales the
+    /// filter cutoff so the learned timbre transposes with the note. 1.0 while training.
+    pub pitch_scale: f32
     pub velocity: f32
     pub active: u32
     pub releasing: u32
@@ -271,9 +274,17 @@ pub struct SynthState {
     pub p: [f32; 24]
 }
 
-pub fn midi_to_hz(freq_hz: f32, key: i32) -> f32 {
-    let semis = (key - 60i32).to_f32()
-    freq_hz * fast_exp2(semis * 0.083333336)
+/// Standard 12-tone equal temperament (A4 = key 69 = 440 Hz, C4 = key 60 = 261.63 Hz).
+priv fn midi_hz(key: i32) -> f32 {
+    440.0 * fast_exp2((key - 69i32).to_f32() * 0.083333336)
+}
+
+/// The MIDI key nearest to a learned base frequency (used as the natural root note).
+priv fn learned_root_key(base_hz: f32) -> i32 {
+    if !(base_hz > 1.0) || !std.f32.is_finite(base_hz) { return 69i32 }
+    let semis = 69.0f32 + 12.0f32 * std.f32.log2(base_hz / 440.0f32)
+    let k = std.f32.round(semis).to_i32()
+    if k < 0i32 { 0i32 } else if k > 127i32 { 127i32 } else { k }
 }
 
 pub fn SynthState.new(sr: f32) -> SynthState {
@@ -281,6 +292,7 @@ pub fn SynthState.new(sr: f32) -> SynthState {
     SynthState {
         sample_rate: rate
         freq_hz: 261.63
+        pitch_scale: 1.0
         velocity: 1.0
         active: 0u32
         releasing: 0u32
@@ -300,10 +312,7 @@ pub fn SynthState.new(sr: f32) -> SynthState {
     }
 }
 
-/// Triggers a note; MIDI key 60 plays the learned base pitch.
-pub fn note_on(mut st: SynthState, key: i32, velocity: f32) {
-    let patch = Patch.from_norm(st.p, st.sample_rate)
-    st.freq_hz = midi_to_hz(patch.freq_hz, key)
+priv fn trigger_voice(mut st: SynthState, key: i32, velocity: f32) {
     st.velocity = clamp01(velocity)
     st.active = 1u32
     st.releasing = 0u32
@@ -319,6 +328,18 @@ pub fn note_on(mut st: SynthState, key: i32, velocity: f32) {
     st.ic1 = 0.0
     st.ic2 = 0.0
     st.noise = NOISE_SEED ^ (key.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
+}
+
+/// Triggers a note at standard MIDI pitch (key 60 = C4 = 261.63 Hz, key 69 = A4 = 440 Hz),
+/// whatever the learned base frequency is. The patch transposes as a whole: `pitch_scale`
+/// moves the filter cutoff with the note, so the MIDI key nearest the learned pitch
+/// (`learned_root_key`) reproduces the trained timbre at its original pitch.
+priv fn note_on(mut st: SynthState, key: i32, velocity: f32) {
+    let patch = Patch.from_norm(st.p, st.sample_rate)
+    let hz = midi_hz(key)
+    st.freq_hz = hz
+    st.pitch_scale = if patch.freq_hz > 1.0 && std.f32.is_finite(patch.freq_hz) { hz / patch.freq_hz } else { 1.0 }
+    trigger_voice(mut st, key, velocity)
 }
 
 priv fn note_off(mut st: SynthState) {
@@ -417,9 +438,9 @@ pub fn step(mut st: SynthState, patch: Patch) -> f32 {
     let input = osc + noise_part
 
     let cutoff = if patch.filter_env_oct > 1.0e-5 || patch.filter_env_oct < -1.0e-5 {
-        patch.cutoff_hz * fast_exp2(patch.filter_env_oct * st.env_filter)
+        patch.cutoff_hz * st.pitch_scale * fast_exp2(patch.filter_env_oct * st.env_filter)
     } else {
-        patch.cutoff_hz
+        patch.cutoff_hz * st.pitch_scale
     }
     let fc = clamp_f32(cutoff, 15.0, sr * 0.45)
     let om = PI_F32 * fc / sr
@@ -457,7 +478,9 @@ pub fn render_norm(p: [f32], sr: f32, frames: u64) -> Vec<f32> {
     let patch = Patch.from_norm(p, sr)
     let st = SynthState.new(sr)
     for i in 0..N_PARAMS { st.p[i] = p[i] }
-    note_on(mut st, 60i32, 1.0)
+    st.freq_hz = patch.freq_hz
+    st.pitch_scale = 1.0
+    trigger_voice(mut st, 60i32, 1.0)
     let out: Vec<f32> = Vec.with_capacity(frames)
     for _ in 0..frames {
         out.push(step(mut st, patch))

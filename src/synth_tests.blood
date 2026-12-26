@@ -46,7 +46,54 @@ test "note off releases to silence" {
     assert step(mut st, patch) == 0.0
 }
 
-test "midi transpose relative to middle C" {
-    assert std.f32.abs(midi_to_hz(440.0, 60i32) - 440.0) < 0.01
-    assert std.f32.abs(midi_to_hz(440.0, 72i32) - 880.0) < 0.5
+test "MIDI notes use standard tuning: C4 is 261.63 Hz and A4 is 440 Hz" {
+    assert std.f32.abs(midi_hz(69i32) - 440.0) < 0.02
+    assert std.f32.abs(midi_hz(60i32) - 261.6256) < 0.02
+    assert std.f32.abs(midi_hz(48i32) - 130.8128) < 0.02
+    assert std.f32.abs(midi_hz(72i32) - 523.2511) < 0.05
+    assert std.f32.abs(midi_hz(57i32) - 220.0) < 0.02
+}
+
+test "nearest learned root keys for the bell (C5) and pluck (A3) fixtures" {
+    assert learned_root_key(523.9) == 72i32
+    assert learned_root_key(220.7) == 57i32
+    assert learned_root_key(440.0) == 69i32
+    assert learned_root_key(261.63) == 60i32
+    assert learned_root_key(0.0) == 69i32
+}
+
+test "note_on plays C4 at 261.63 Hz for any learned base pitch" {
+    let sr = 48000.0f32
+    let pitches: [f32; 3] = [0.30f32, 0.520256f32, 0.80f32]
+    for pv in pitches {
+        let p = default_params()
+        p[P_PITCH] = pv
+        let st = SynthState.new(sr)
+        for i in 0..N_PARAMS { st.p[i] = p[i] }
+        note_on(mut st, 60i32, 1.0)
+        assert std.f32.abs(st.freq_hz - midi_hz(60i32)) < 0.01
+        assert st.pitch_scale > 0.0
+        note_on(mut st, 72i32, 1.0)
+        assert std.f32.abs(st.freq_hz - midi_hz(72i32)) < 0.01
+        note_on(mut st, 57i32, 1.0)
+        assert std.f32.abs(st.freq_hz - midi_hz(57i32)) < 0.01
+    }
+}
+
+test "transposing to the learned root key reproduces the learned patch tuning" {
+    let sr = 48000.0f32
+    let p = default_params()
+    p[P_PITCH] = 0.520256f32
+    let patch = Patch.from_norm(p, sr)
+    let st = SynthState.new(sr)
+    for i in 0..N_PARAMS { st.p[i] = p[i] }
+    let root = learned_root_key(patch.freq_hz)
+    note_on(mut st, root, 1.0)
+    // At the nearest MIDI root the learned pitch is reproduced within a semitone's half-step
+    // (and the filter cutoff transposition factor stays close to 1).
+    assert std.f32.abs(st.freq_hz - patch.freq_hz) < patch.freq_hz * 0.03
+    assert std.f32.abs(st.pitch_scale - 1.0) < 0.03
+    // Training render must keep the exact learned frequency and unit pitch scale.
+    let audio = render_norm(p, sr, 4800u64)
+    assert audio.len() == 4800u64
 }

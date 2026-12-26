@@ -226,7 +226,7 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   `SynthState` is `@repr(C) @derive(Copy)` with `p: [f32; 24]` (kept in C-owned memory in the
   plugin). `Patch.from_norm(p, sr)` computes all per-sample coefficients; `step(mut st, patch)`
   renders one sample; `render_norm(p, sr, frames)` is the trainer path; `note_on(st, key,
-  velocity)` maps MIDI key 60 to the learned base pitch and transposes other keys.
+  velocity)` uses standard 12-TET (`midi_hz(key)`: key 60 = C4 = 261.63 Hz, key 69 = A4 = 440 Hz) and sets `pitch_scale = midi_hz(key) / patch.freq_hz`; `step` multiplies the filter cutoff by `pitch_scale`, so the patch transposes as a whole and the nearest MIDI root key `learned_root_key(patch.freq_hz)` reproduces the trained timbre. `render_norm` bypasses `note_on` and calls `trigger_voice` with `freq_hz = patch.freq_hz` and `pitch_scale = 1.0`, so training is unchanged. (Earlier builds mapped key 60 to the learned base pitch for every plugin, which made the harness's C4 wildly different between instruments — e.g. bell ~524 Hz and pluck ~221 Hz; fixed. Re-export existing `.source` plugin projects by replacing their `plugin.blood` synth section with the new `src/synth.blood` (namespace renamed) and rerunning `build.sh`.)
   Hot-path perf: avoid `std.f32.floor` in per-sample code (use `to_i32().to_f32()` floor helper),
   skip FM/unison/noise/filter-env work when their parameters are ~0. Release build: ~7–8 ms to
   render 1 s of audio; dev build ~4–5x slower (`blood test`/`blood run` default to dev).
