@@ -1,0 +1,9 @@
+/// SoundMatch: learn a synth/DSP instrument from a target recording with RL policy search,
+/// then export it as a CLAP plugin for Bitwig Studio.
+Package {
+    name: "soundmatch"
+    version: "0.1.0"
+    entry: "soundmatch.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: []
+}
