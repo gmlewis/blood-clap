@@ -623,6 +623,38 @@ static const clap_plugin_state_t sm_state = {
    sm_state_load,
 };
 
+/* ---- clap.preset-load (Bitwig DAWproject .clap-preset state files) ---- */
+static bool CLAP_ABI sm_preset_from_location(const clap_plugin_t *plugin, uint32_t location_kind, const char *location, const char *load_key) {
+   if (!plugin || !plugin->plugin_data || !location) return false;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   FILE *f = fopen(location, "rb");
+   if (!f) return false;
+   char magic[4];
+   size_t got = fread(magic, 1u, 4u, f);
+   if (got == 4u && magic[0] == 'S' && magic[1] == 'M' && magic[2] == 'P' && magic[3] == '1') {
+      double values[SM_N_PARAMS];
+      if (fread(values, sizeof(double), SM_N_PARAMS, f) == SM_N_PARAMS) {
+         for (uint32_t i = 0u; i < SM_N_PARAMS; i++) p->params[i] = sm_clamp01(values[i]);
+         sm_set_params(p->state, p->params);
+         if (p->host && p->host->get_extension) {
+            const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
+            if (hp && hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+         }
+      }
+   }
+   /* "SMDF" (ScoreToDAW default-state marker) or any non-SMP1 file keeps the baked learned defaults. */
+   fclose(f);
+   if (p->host && p->host->get_extension) {
+      const clap_host_preset_load_t *hp = (const clap_host_preset_load_t *)p->host->get_extension(p->host, CLAP_EXT_PRESET_LOAD);
+      if (hp && hp->loaded) hp->loaded(p->host, location_kind, location, load_key);
+   }
+   return true;
+}
+
+static const clap_plugin_preset_load_t sm_preset_load = {
+   sm_preset_from_location,
+};
+
 static const void *CLAP_ABI sm_plugin_get_extension(const clap_plugin_t *plugin, const char *id) {
    (void)plugin;
    if (!id) return NULL;
@@ -630,6 +662,8 @@ static const void *CLAP_ABI sm_plugin_get_extension(const clap_plugin_t *plugin,
    if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &sm_note_ports;
    if (strcmp(id, CLAP_EXT_PARAMS) == 0) return &sm_params;
    if (strcmp(id, CLAP_EXT_STATE) == 0) return &sm_state;
+   if (strcmp(id, CLAP_EXT_PRESET_LOAD) == 0) return &sm_preset_load;
+   if (strcmp(id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &sm_preset_load;
    return NULL;
 }
 

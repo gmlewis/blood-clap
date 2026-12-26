@@ -1,8 +1,19 @@
 /// Headless ScoreToDAW pipeline: `blood run --release scoretodaw.cli.main -- --out FILE
-/// [--model NAME] [--url URL] PAGE1 [PAGE2 ...]`. Verifies page order, asks the Ollama vision
-/// model for each page, and writes the `.dawproject` archive using the same prompt, schema and
-/// project builder as the desktop app.
+/// [--model NAME] [--url URL] [--json-dir DIR] PAGE1 [PAGE2 ...]`. Verifies page order, asks the
+/// Ollama vision model for each page, and writes the `.dawproject` archive using the same
+/// prompt, schema and project builder as the desktop app. `--json-dir` caches each page's raw
+/// analysis JSON (`page_1.json`, ...) and reuses it on later runs instead of calling Ollama.
 namespace scoretodaw.cli
+
+fn read_cached(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let s = std.sys.Fs.read_text(path)?
+        .Some(s)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
 
 fn say(msg: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -26,6 +37,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     let out_path = ""
     let model = scoretodaw.ollama.DEFAULT_MODEL.clone()
     let url = scoretodaw.ollama.DEFAULT_URL.clone()
+    let json_dir = ""
     let page_args: Vec<str> = Vec.new()
     let i = 0u64
     while i < args.len() {
@@ -39,8 +51,11 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
         } else if a == "--url" && i + 1u64 < args.len() {
             i += 1u64
             url = args[i].clone()
+        } else if a == "--json-dir" && i + 1u64 < args.len() {
+            i += 1u64
+            json_dir = args[i].clone()
         } else if a == "--help" || a == "-h" {
-            let _ = say("usage: scoretodaw-cli [--out FILE.dawproject] [--model NAME] [--url URL] PAGE1 [PAGE2 ...]\n")
+            let _ = say("usage: scoretodaw-cli [--out FILE.dawproject] [--model NAME] [--url URL] [--json-dir DIR] PAGE1 [PAGE2 ...]\n")
             return 0u8
         } else if !a.is_empty() {
             page_args.push(a.clone())
@@ -48,8 +63,15 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
         i += 1u64
     }
     if page_args.is_empty() {
-        let _ = say("usage: scoretodaw-cli [--out FILE.dawproject] [--model NAME] [--url URL] PAGE1 [PAGE2 ...]\n")
+        let _ = say("usage: scoretodaw-cli [--out FILE.dawproject] [--model NAME] [--url URL] [--json-dir DIR] PAGE1 [PAGE2 ...]\n")
         return 1u8
+    }
+    if !json_dir.is_empty() {
+        let made_cache = try { std.sys.Fs.make_dir_all(json_dir)?; true } catch { std.sys.IoError { .. } => false }
+        if !made_cache {
+            let _ = say("could not create JSON cache directory ${json_dir}\n")
+            return 1u8
+        }
     }
     let items: Vec<scoretodaw.pages.PageItem> = Vec.new()
     for p in page_args { items.push(scoretodaw.pages.load_page(p)) }
@@ -93,54 +115,70 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
             key_so_far: key_so_far.clone()
             time_sig_so_far: ts_so_far.clone()
         })
-        let bytes = try { std.sys.Fs.read(it.path)? } catch {
-            std.sys.IoError { .. } => {
-                let _ = say("could not read ${it.path}\n")
-                return 1u8
+        let cache_path = if json_dir.is_empty() { "" } else { "$json_dir/page_${k + 1u64}.json" }
+        let cached: Option<str> = if cache_path.is_empty() { .None } else { read_cached(cache_path) }
+        let elapsed = 0u64
+        let inner = match cached {
+            .Some(s) => {
+                let _ = say("page ${k + 1u64}/${items.len()} (${it.name}): using cached analysis ${cache_path}\n")
+                s
             }
-        }
-        let b64 = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
-        let req = scoretodaw.ollama.build_request_json(model, prompt, b64)
-        let req_path = "$job_dir/req_${k}.json"
-        let written = try { std.sys.write_text(req_path, req)?; true } catch { std.sys.IoError { .. } => false }
-        if !written {
-            let _ = say("could not write request file $req_path\n")
-            return 1u8
-        }
-        let _ = say("analyzing page ${k + 1u64}/${items.len()} (${it.name}) with $model …\n")
-        let t0 = std.perf.now_ns()
-        let cmd = std.sys.command("/usr/bin/curl")
-        std.sys.arg(mut cmd, "-sS")
-        std.sys.arg(mut cmd, "--max-time")
-        std.sys.arg(mut cmd, "420")
-        std.sys.arg(mut cmd, "-H")
-        std.sys.arg(mut cmd, "Content-Type: application/json")
-        std.sys.arg(mut cmd, "--data-binary")
-        std.sys.arg(mut cmd, "@$req_path")
-        std.sys.arg(mut cmd, endpoint)
-        let result = try {
-            let o = std.sys.Process.run_status(cmd)?
-            let code = match o.status {
-                .Code { code } => code.to_i64(),
-                _ => -1i64,
-            }
-            (code, o.stdout.clone(), o.stderr.clone())
-        } catch {
-            std.sys.IoError { .. } => {
-                let _ = say("could not run curl\n")
-                return 1u8
-            }
-        }
-        let elapsed = (std.perf.now_ns() - t0) / 1000000000u64
-        if result.0 != 0i64 {
-            let _ = say("curl failed (exit ${result.0}) after ${elapsed}s: ${result.2}\n")
-            return 1u8
-        }
-        let inner = match scoretodaw.ollama.parse_ollama_response(result.1) {
-            .Ok(s) => s,
-            .Err(e) => {
-                let _ = say("Ollama response error: ${e.message}\n")
-                return 1u8
+            .None => {
+                let bytes = try { std.sys.Fs.read(it.path)? } catch {
+                    std.sys.IoError { .. } => {
+                        let _ = say("could not read ${it.path}\n")
+                        return 1u8
+                    }
+                }
+                let b64 = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+                let req = scoretodaw.ollama.build_request_json(model, prompt, b64)
+                let req_path = "$job_dir/req_${k}.json"
+                let written = try { std.sys.write_text(req_path, req)?; true } catch { std.sys.IoError { .. } => false }
+                if !written {
+                    let _ = say("could not write request file $req_path\n")
+                    return 1u8
+                }
+                let _ = say("analyzing page ${k + 1u64}/${items.len()} (${it.name}) with $model …\n")
+                let t0 = std.perf.now_ns()
+                let cmd = std.sys.command("/usr/bin/curl")
+                std.sys.arg(mut cmd, "-sS")
+                std.sys.arg(mut cmd, "--max-time")
+                std.sys.arg(mut cmd, "420")
+                std.sys.arg(mut cmd, "-H")
+                std.sys.arg(mut cmd, "Content-Type: application/json")
+                std.sys.arg(mut cmd, "--data-binary")
+                std.sys.arg(mut cmd, "@$req_path")
+                std.sys.arg(mut cmd, endpoint)
+                let result = try {
+                    let o = std.sys.Process.run_status(cmd)?
+                    let code = match o.status {
+                        .Code { code } => code.to_i64(),
+                        _ => -1i64,
+                    }
+                    (code, o.stdout.clone(), o.stderr.clone())
+                } catch {
+                    std.sys.IoError { .. } => {
+                        let _ = say("could not run curl\n")
+                        return 1u8
+                    }
+                }
+                elapsed = (std.perf.now_ns() - t0) / 1000000000u64
+                if result.0 != 0i64 {
+                    let _ = say("curl failed (exit ${result.0}) after ${elapsed}s: ${result.2}\n")
+                    return 1u8
+                }
+                let got = match scoretodaw.ollama.parse_ollama_response(result.1) {
+                    .Ok(s) => s,
+                    .Err(e) => {
+                        let _ = say("Ollama response error: ${e.message}\n")
+                        return 1u8
+                    }
+                }
+                if !cache_path.is_empty() {
+                    let wrote_cache = try { std.sys.write_text(cache_path, got)?; true } catch { std.sys.IoError { .. } => false }
+                    if !wrote_cache { let _ = say("warning: could not write ${cache_path}\n") }
+                }
+                got
             }
         }
         let a = match scoretodaw.ollama.parse_page_analysis(inner) {
@@ -150,7 +188,11 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
                 return 1u8
             }
         }
-        let _ = say("  done in ${elapsed}s: ${scoretodaw.project.describe_page(a, k)}\n")
+        if elapsed > 0u64 {
+            let _ = say("  done in ${elapsed}s: ${scoretodaw.project.describe_page(a, k)}\n")
+        } else {
+            let _ = say("  cached: ${scoretodaw.project.describe_page(a, k)}\n")
+        }
         let mpp = scoretodaw.project.page_measure_count(a)
         match scoretodaw.project.parse_time_signature(a.time_signature) {
             .Some(s) => {
@@ -178,13 +220,29 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
         let _ = say("could not write project XML files\n")
         return 1u8
     }
+    let preset_dir = "$job_dir/plugins"
+    let ok_dir = try { std.sys.Fs.make_dir_all(preset_dir)?; true } catch { std.sys.IoError { .. } => false }
+    let ok_presets = ok_dir
+    if ok_dir {
+        for pf in built.preset_files {
+            let full = "$job_dir/${pf.path}"
+            let okf = try { std.sys.write_text(full, pf.content)?; true } catch { std.sys.IoError { .. } => false }
+            if !okf { ok_presets = false }
+        }
+    }
+    if !ok_presets {
+        let _ = say("could not write plugin preset files\n")
+        return 1u8
+    }
     let _ = try { std.sys.Fs.remove(out_path)?; true } catch { std.sys.IoError { .. } => false }
     let zcmd = std.sys.command("/usr/bin/zip")
     std.sys.arg(mut zcmd, "-q")
     std.sys.arg(mut zcmd, "-X")
+    std.sys.arg(mut zcmd, "-r")
     std.sys.arg(mut zcmd, out_path.clone())
     std.sys.arg(mut zcmd, "project.xml")
     std.sys.arg(mut zcmd, "metadata.xml")
+    std.sys.arg(mut zcmd, "plugins")
     std.sys.in_dir(mut zcmd, job_dir)
     let zres = try {
         let o = std.sys.Process.run_status(zcmd)?

@@ -130,6 +130,14 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
     `CLAP_PARAM_IS_STEPPED=1<<0`, `CLAP_PARAM_IS_READONLY=1<<3`, `CLAP_PARAM_IS_AUTOMATABLE=1<<5`,
     `CLAP_PARAM_IS_MODULATABLE=1<<10`, `CLAP_PARAM_REQUIRES_PROCESS=1<<15`, `CLAP_PARAM_IS_ENUM=1<<16`.
     The `cookie` field sits between `flags` and `name` — easy to miss.
+  - `"clap.preset-load/2"` (and compat `"clap.preset-load.draft/2"`, header
+    `clap/ext/preset-load.h` from upstream main, now vendored): `clap_plugin_preset_load_t {
+    bool (*from_location)(plugin, u32 location_kind, const char *location, const char *load_key); }`.
+    Bitwig's DAWproject importer requires CLAP instruments to implement it to load embedded
+    `.clap-preset` state files; the plugin's native file format is arbitrary. Host extension
+    `clap_host_preset_load_t { on_error, loaded }` is optional. Generated SoundMatch plugins
+    accept `SMP1` + 24 doubles (restore params) or `SMDF`/other (keep baked defaults) and call
+    host `loaded` if available.
   - `"clap.state"`: `clap_plugin_state_t { bool (*save)(plugin, const clap_ostream_t*);
     bool (*load)(plugin, const clap_istream_t*); }`; `clap_ostream_t { void *ctx; i64 (*write)(
     stream, const void *buf, u64 size); }`, `clap_istream_t { void *ctx; i64 (*read)(stream,
@@ -261,10 +269,12 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   source at export time via `resolve_synth_src()` (so the app must be run from the repo or
   have a binary beside `src/`; env `SOUNDMATCH_SRC` overrides). The C shim implements entry,
   factory, plugin vtable, audio-ports (stereo out), note-ports (CLAP + MIDI), params (24
-  automatables with default = learned value), state (magic "SMP1" + 24 f64, rescan on load) and
-  sample-accurate event splitting (NOTE_ON/OFF/CHOKE, PARAM_VALUE, MIDI 0x90/0x80). It ignores
-  host callbacks (host pointer stored only for the state-load rescan).
-- **Standalone host**: `tests/clap_host.c` (36 checks, compile with
+  automatables with default = learned value), state (magic "SMP1" + 24 f64, rescan on load),
+  preset-load (`clap.preset-load/2` + `.draft/2`; `SMP1` restores params, `SMDF`/other keeps
+  baked defaults, calls host `loaded`), and sample-accurate event splitting (NOTE_ON/OFF/CHOKE,
+  PARAM_VALUE, MIDI 0x90/0x80). It ignores host callbacks (host pointer stored only for the
+  state-load rescan and preset-load `loaded` notification).
+- **Standalone host**: `tests/clap_host.c` (40+ checks incl. preset-load, compile with
   `cc -std=c11 -Ivendor/clap/include tests/clap_host.c -ldl`); `tools/validate_plugin.sh`
   compiles and runs it plus `clap-validator`. `tools/install_plugin.sh <bundle> [host]` copies
   to `~/Library/Audio/Plug-Ins/CLAP` locally or via `scp` to a remote host.
@@ -384,18 +394,36 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   `starts[m]` built from initial signature + `time_signature_changes` (beat = starts[m] +
   beat). Tempo/time-sig changes become `TempoAutomation`/`TimeSignatureAutomation` (`Target
   parameter="idTempo/idSig"` + `RealPoint`/`TimeSignaturePoint`).
-- **DAWproject 1.0**: ZIP with `project.xml` + `metadata.xml` (zip via `/usr/bin/zip -q -X out
-  project.xml metadata.xml` with `in_dir(job_dir)`; remove existing out first). Element order
-  matters for Project.xsd: Project → Application, Transport (Tempo, TimeSignature), Structure,
-  Arrangement, Scenes; Arrangement → Lanes, Markers, TempoAutomation, TimeSignatureAutomation;
-  Channel → Mute, Pan, Volume; Track → Channel. `Note` has no id/name. Master Track + Channel
-  role="master"; part tracks `contentType="notes"` with `Channel destination="<master channel
-  id>" role="regular"` + Mute/Pan/Volume; arrangement `<Lanes timeUnit="beats">` containing per-
+- **DAWproject 1.0**: ZIP with `project.xml` + `metadata.xml` + `plugins/*.clap-preset` (zip via
+  `/usr/bin/zip -q -X -r out project.xml metadata.xml plugins` with `in_dir(job_dir)`; `-r` is
+  required or Info-ZIP stores only the `plugins/` directory entry; remove existing out first).
+  Element order matters for Project.xsd: Project → Application, Transport (Tempo, TimeSignature),
+  Structure, Arrangement, Scenes; Arrangement → Lanes, Markers, TempoAutomation,
+  TimeSignatureAutomation; Channel → Devices, Mute, Pan, Volume; Track → Channel. `Note` has no
+  id/name. Master Track + Channel role="master"; part tracks `contentType="notes"` with `Channel
+  destination="<master channel id>" role="regular"` + `<Devices><ClapPlugin ...>` + Mute/Pan/Volume;
+  arrangement `<Lanes timeUnit="beats">` containing per-
   track `<Lanes track="id">` → `<Clips>` → `<Clip time="0.0" duration=... playStart="0.0"
   contentTimeUnit="beats">` → `<Notes>` with absolute beats; empty master Lanes+Clips; markers
   sorted by time with name/comment/color. Validate generated XML with
   `xmllint --noout --schema /Users/glenn/src/github.com/bitwig/dawproject/Project.xsd project.xml`
   (and MetaData.xsd); tests do this. Note `Note` keys 0..127, times/durations finite & positive.
+- **Instruments in Bitwig**: importing a DAWproject with no `<Devices>` gives empty silent tracks.
+  Decompiled `ApiDawProjectImporter` (in `~/Bitwig Studio.app/Contents/Java/bitwig.jar` on
+  `glenn-macm2pro`) shows `importDevice` handles only ClapPlugin/Vst3Plugin/Vst2Plugin and a few
+  builtins (Equalizer, Limiter, Compressor, NoiseGate); `<BuiltinDevice>`/Polysynth are ignored.
+  `createClapPlugin` returns null unless both `deviceID` and `<State path="...">` are present, and
+  Bitwig loads the copied state file through the plugin's `clap.preset-load/2` extension
+  (`missing clap_preset_load implementation` / `clap preset load failed` if absent). Builder maps
+  Melody/voice/lead parts → `com.soundmatch.bell-wav` ("SoundMatch Bell") and other parts
+  (Piano RH/LH etc.) → `com.soundmatch.pluck-wav` ("SoundMatch Pluck"), emitting
+  `<Devices><ClapPlugin deviceID="..." deviceName="..." deviceRole="instrument" loaded="true"
+  id=".." name="..."><Parameters/><Enabled .../><State path="plugins/track-N-slug.clap-preset"/>
+  </ClapPlugin></Devices>` and `BuiltProject.preset_files` (`SMDF` markers, written to
+  `<job_dir>/plugins/` before zipping). Both installed plugins implement `clap.preset-load/2`;
+  rebuild `.source` shims + reinstall with `tools/install_plugin.sh` if regenerating.
+- **CLI caching**: `--json-dir DIR` saves each page's raw analysis JSON as `page_N.json` and
+  reuses it on later runs instead of calling Ollama (`--out FILE --model NAME --url URL`).
 - **UI**: `v.field(key, label, value, ui.FieldSpec { w: .Fixed(..), h: .Fixed(32.0) }, { move val
   => Msg.X(val) })` works for editable str fields when Msg has `str` variants (enum with str is
   Clone+Storable). Page list reorder uses `s.pages.swap(i, j)`; remove uses

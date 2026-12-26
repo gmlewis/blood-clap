@@ -42,7 +42,7 @@ test "Ollama envelope and page JSON decode" {
 test "build_project produces valid DAWproject XML" {
     provide { std.sys.Host } {
         let page1 = "{\"song_title\":\"MARY, DID YOU KNOW?\",\"composer\":\"Words and Music by MARK LOWRY and BUDDY GREENE\",\"page_number\":240,\"tempo_marking\":\"Slowly, in 2\",\"tempo_bpm\":72,\"key_signature\":\"One flat (B-flat); D minor\",\"time_signature\":\"Common time (C, 4/4)\",\"instruments\":[\"Voice\",\"Piano\"],\"form_sections\":[{\"measure\":1,\"name\":\"Intro\"}],\"chords\":[{\"measure\":1,\"beat\":0,\"symbol\":\"Dm\"},{\"measure\":4,\"beat\":2,\"symbol\":\"A\"}],\"dynamics\":[{\"measure\":1,\"beat\":0,\"marking\":\"mp\"}],\"tempo_changes\":[{\"measure\":5,\"beat\":0,\"marking\":\"rit.\",\"bpm\":60}],\"time_signature_changes\":[{\"measure\":6,\"signature\":\"3/4\"}],\"articulations\":[\"fermata\"],\"slurs\":[{\"measure_start\":7,\"measure_end\":8,\"description\":\"phrase\"}],\"ties\":[{\"measure\":7,\"description\":\"held note\"}],\"repeats\":[\"Measure 4 is the first ending\"],\"lyrics\":[\"Mary, did you know\"],\"notes\":[{\"measure\":5,\"beat\":2,\"duration_beats\":0.5,\"midi\":64,\"pitch\":\"E4\",\"part\":\"Melody\",\"lyric\":\"Mar-\",\"tie\":false,\"slur\":false},{\"measure\":5,\"beat\":2.5,\"duration_beats\":1.0,\"midi\":64,\"pitch\":\"E4\",\"part\":\"Melody\",\"lyric\":\"y\",\"tie\":true,\"slur\":false},{\"measure\":6,\"beat\":0,\"duration_beats\":1.0,\"midi\":65,\"pitch\":\"F4\",\"part\":\"Melody\",\"lyric\":\"know\",\"tie\":false,\"slur\":false}],\"measures_on_page\":9,\"other_observations\":[\"Page 240 & facing page\"]}"
-        let page2 = "{\"song_title\":\"MARY, DID YOU KNOW?\",\"page_number\":241,\"tempo_marking\":\"Freely\",\"tempo_changes\":[{\"measure\":2,\"beat\":0,\"marking\":\"Freely\",\"bpm\":62}],\"notes\":[{\"measure\":1,\"beat\":0,\"duration_beats\":2.0,\"midi\":62,\"pitch\":\"D4\",\"part\":\"Melody\"}],\"measures_on_page\":4}"
+        let page2 = "{\"song_title\":\"MARY, DID YOU KNOW?\",\"page_number\":241,\"tempo_marking\":\"Freely\",\"tempo_changes\":[{\"measure\":2,\"beat\":0,\"marking\":\"Freely\",\"bpm\":62}],\"notes\":[{\"measure\":1,\"beat\":0,\"duration_beats\":2.0,\"midi\":62,\"pitch\":\"D4\",\"part\":\"Melody\"},{\"measure\":1,\"beat\":1,\"duration_beats\":1.0,\"midi\":50,\"pitch\":\"D3\",\"part\":\"Piano RH\"}],\"measures_on_page\":4}"
         let a1 = scoretodaw.ollama.parse_page_analysis(page1)?
         let a2 = scoretodaw.ollama.parse_page_analysis(page2)?
         let analyses: Vec<scoretodaw.ollama.PageAnalysis> = []
@@ -51,8 +51,18 @@ test "build_project produces valid DAWproject XML" {
         let names: Vec<str> = ["mary-page-1.jpg", "mary-page-2.jpg"]
         let built = scoretodaw.project.build_project(analyses.view_of(), names.view_of(), "mary")
         assert built.title == "MARY, DID YOU KNOW?"
-        assert built.note_count == 3u64
-        assert built.parts.len() == 1u64 && built.parts[0] == "Melody"
+        assert built.note_count == 4u64
+        assert built.parts.len() == 2u64 && built.parts[0] == "Melody" && built.parts[1] == "Piano RH"
+        // Every part track gets a SoundMatch CLAP instrument + an embedded .clap-preset state file.
+        assert built.project_xml.contains("<Devices>")
+        assert built.project_xml.contains("<ClapPlugin deviceID=\"com.soundmatch.bell-wav\"")
+        assert built.project_xml.contains("<ClapPlugin deviceID=\"com.soundmatch.pluck-wav\"")
+        assert built.project_xml.contains("<State path=\"plugins/track-0-bell.clap-preset\"/>")
+        assert built.project_xml.contains("<State path=\"plugins/track-1-pluck.clap-preset\"/>")
+        assert built.preset_files.len() == 2u64
+        assert built.preset_files[0].path == "plugins/track-0-bell.clap-preset"
+        assert built.preset_files[0].content == "SMDF"
+        assert built.preset_files[1].path == "plugins/track-1-pluck.clap-preset"
         // Page 2 measure 1 (local numbering) becomes measure 10 (9 measures on page 1).
         assert built.total_beats > 40.0
         assert built.project_xml.contains("<TempoAutomation")

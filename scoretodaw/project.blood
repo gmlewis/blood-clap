@@ -81,6 +81,11 @@ fn Ids.new_id(mut ids: Ids) -> str {
     s
 }
 
+pub struct PresetFile {
+    pub path: str
+    pub content: str
+}
+
 pub struct BuiltProject {
     pub project_xml: str
     pub metadata_xml: str
@@ -90,7 +95,30 @@ pub struct BuiltProject {
     pub note_count: u64
     pub marker_count: u64
     pub parts: Vec<str>
+    pub preset_files: Vec<PresetFile>
 }
+
+struct Instrument {
+    id: str
+    name: str
+    slug: str
+}
+
+/// Picks an installed SoundMatch CLAP instrument for a score part: bell for vocal/melody
+/// parts, plucked string for piano/keyboard/accompaniment parts.
+fn instrument_for_part(part: str) -> Instrument {
+    let l = std.text.lower(part)
+    let lead = l.contains("melody") || l.contains("voice") || l.contains("vocal") || l.contains("soprano") || l.contains("alto") || l.contains("tenor") || l.contains("lead")
+    if lead {
+        Instrument { id: "com.soundmatch.bell-wav", name: "SoundMatch Bell", slug: "bell" }
+    } else {
+        Instrument { id: "com.soundmatch.pluck-wav", name: "SoundMatch Pluck", slug: "pluck" }
+    }
+}
+
+/// Content of the .clap-preset for ScoreToDAW: the SoundMatch preset-load keeps its baked
+/// learned defaults when the file does not start with the SMP1 state magic.
+const PRESET_DEFAULT_MARKER: str = "SMDF"
 
 const TRACK_COLORS: [str; 8] = ["#a2eabf", "#93c5fd", "#f9a8d4", "#fcd34d", "#c4b5fd", "#86efac", "#fdba74", "#67e8f9"]
 
@@ -838,12 +866,16 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
     let track_mute_ids: Vec<str> = Vec.new()
     let track_pan_ids: Vec<str> = Vec.new()
     let track_vol_ids: Vec<str> = Vec.new()
+    let track_device_ids: Vec<str> = Vec.new()
+    let track_enabled_ids: Vec<str> = Vec.new()
     for _ in 0..parts_out.len() {
         track_ids.push(ids.new_id())
         chan_ids.push(ids.new_id())
         track_mute_ids.push(ids.new_id())
         track_pan_ids.push(ids.new_id())
         track_vol_ids.push(ids.new_id())
+        track_device_ids.push(ids.new_id())
+        track_enabled_ids.push(ids.new_id())
         lane_ids.push(ids.new_id())
         clips_ids.push(ids.new_id())
         notes_ids.push(ids.new_id())
@@ -870,19 +902,33 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
     pxml.push("        <Volume max=\"2.000000\" min=\"0.000000\" unit=\"linear\" value=\"1.000000\" id=\"$master_vol_id\" name=\"Volume\"/>\n")
     pxml.push("      </Channel>\n")
     pxml.push("    </Track>\n")
+    let preset_files: Vec<PresetFile> = Vec.new()
     for pi in 0..parts_out.len() {
         let tid = track_ids[pi].clone()
         let cid = chan_ids[pi].clone()
         let mid = track_mute_ids[pi].clone()
         let pid = track_pan_ids[pi].clone()
         let vid = track_vol_ids[pi].clone()
-        pxml.push("    <Track contentType=\"notes\" loaded=\"true\" id=\"$tid\" name=\"${xml_escape(parts_out[pi].name)}\" color=\"${parts_out[pi].color}\">\n")
+        let dev_id = track_device_ids[pi].clone()
+        let en_id = track_enabled_ids[pi].clone()
+        let inst = instrument_for_part(parts_out[pi].name)
+        let preset_path = "plugins/track-${pi}-${inst.slug}.clap-preset"
+        let track_name = xml_escape(parts_out[pi].name)
+        pxml.push("    <Track contentType=\"notes\" loaded=\"true\" id=\"$tid\" name=\"$track_name\" color=\"${parts_out[pi].color}\">\n")
         pxml.push("      <Channel audioChannels=\"2\" destination=\"$master_chan_id\" role=\"regular\" solo=\"false\" id=\"$cid\">\n")
+        pxml.push("        <Devices>\n")
+        pxml.push("          <ClapPlugin deviceID=\"${inst.id}\" deviceName=\"${inst.name}\" deviceRole=\"instrument\" loaded=\"true\" id=\"$dev_id\" name=\"${inst.name}\">\n")
+        pxml.push("            <Parameters/>\n")
+        pxml.push("            <Enabled value=\"true\" id=\"$en_id\" name=\"On/Off\"/>\n")
+        pxml.push("            <State path=\"$preset_path\"/>\n")
+        pxml.push("          </ClapPlugin>\n")
+        pxml.push("        </Devices>\n")
         pxml.push("        <Mute value=\"false\" id=\"$mid\" name=\"Mute\"/>\n")
         pxml.push("        <Pan max=\"1.000000\" min=\"0.000000\" unit=\"normalized\" value=\"0.500000\" id=\"$pid\" name=\"Pan\"/>\n")
         pxml.push("        <Volume max=\"2.000000\" min=\"0.000000\" unit=\"linear\" value=\"0.800000\" id=\"$vid\" name=\"Volume\"/>\n")
         pxml.push("      </Channel>\n")
         pxml.push("    </Track>\n")
+        preset_files.push(PresetFile { path: preset_path, content: PRESET_DEFAULT_MARKER.clone() })
     }
     pxml.push("  </Structure>\n")
     pxml.push("  <Arrangement id=\"$arrangement_id\">\n")
@@ -953,6 +999,12 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
         if pi > 0u64 { part_list.push(", ") }
         part_list.push("${parts_out[pi].name} (${parts_out[pi].notes.len()} notes)")
     }
+    let device_list = ""
+    for pi in 0..parts_out.len() {
+        if pi > 0u64 { device_list.push(", ") }
+        let inst = instrument_for_part(parts_out[pi].name)
+        device_list.push("${parts_out[pi].name} → ${inst.name}")
+    }
     let report = ""
     report.push("Title: ${title}\n")
     report.push("Composer: ${composer}\n")
@@ -962,6 +1014,7 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
     report.push("Instruments: ${join_items(instruments.view_of(), ", ")}\n")
     report.push("Pages: ${page_count} · Measures: ${total_measures} · Beats: ${fmt_dec(total_beats, 1u64)}\n")
     report.push("Parts: $part_list\n")
+    report.push("Track instruments: $device_list\n")
     report.push("Notes: ${note_total} · Chords: ${chord_count} · Dynamics: ${dynamic_count} · Tempo changes: ${tempo_change_count} · Time signature changes: ${ts_change_count}\n")
     report.push("Slurs: ${slur_count} · Ties: ${tie_count} · Repeats: ${repeats_all.len()} · Form sections: ${section_count} · Cue markers: ${marker_count}\n")
     if articulations.len() > 0u64 { report.push("Articulations: ${join_items(articulations.view_of(), ", ")}\n") }
@@ -982,6 +1035,7 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
         note_count: note_total
         marker_count
         parts: part_names
+        preset_files
     }
 }
 

@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <clap/clap.h>
 
 static int failures = 0;
@@ -295,6 +296,40 @@ int main(int argc, char **argv) {
       membuf empty; memset(&empty, 0, sizeof(empty));
       clap_istream_t is_empty = { &empty, mem_read };
       check(!state->load(plugin, &is_empty), "state load rejects empty stream");
+   }
+
+   /* clap.preset-load (Bitwig DAWproject .clap-preset state files). */
+   const clap_plugin_preset_load_t *preset_load = (const clap_plugin_preset_load_t *)plugin->get_extension(plugin, CLAP_EXT_PRESET_LOAD);
+   const clap_plugin_preset_load_t *preset_load_compat = (const clap_plugin_preset_load_t *)plugin->get_extension(plugin, CLAP_EXT_PRESET_LOAD_COMPAT);
+   check(preset_load != NULL, "preset-load extension");
+   check(preset_load_compat == preset_load, "preset-load draft compat id");
+   if (preset_load) {
+      char path[256];
+      snprintf(path, sizeof(path), "/tmp/clap_host_preset_%ld.clap-preset", (long)getpid());
+      params->flush(plugin, &ie4, NULL);
+      FILE *pf = fopen(path, "wb");
+      check(pf != NULL, "create SMDF preset file");
+      if (pf) {
+         fwrite("SMDF", 1u, 4u, pf);
+         fclose(pf);
+         check(preset_load->from_location(plugin, 0u, path, NULL), "preset-load accepts ScoreToDAW SMDF marker");
+         params->get_value(plugin, 0u, &flushed);
+         check(fabs(flushed - 0.125) < 1e-9, "SMDF preset keeps current params");
+         /* Now write an SMP1 state preset with param0 = 0.625. */
+         double vals[24];
+         for (uint32_t i = 0u; i < 24u; i++) vals[i] = (i == 0u) ? 0.625 : default0;
+         pf = fopen(path, "wb");
+         if (pf) {
+            fwrite("SMP1", 1u, 4u, pf);
+            fwrite(vals, sizeof(double), 24u, pf);
+            fclose(pf);
+            check(preset_load->from_location(plugin, 0u, path, NULL), "preset-load accepts SMP1 state preset");
+            params->get_value(plugin, 0u, &flushed);
+            check(fabs(flushed - 0.625) < 1e-9, "SMP1 preset loads params");
+         }
+         remove(path);
+         check(!preset_load->from_location(plugin, 0u, "/tmp/clap_host_missing_preset.clap-preset", NULL), "preset-load rejects missing file");
+      }
    }
 
    plugin->stop_processing(plugin);

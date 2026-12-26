@@ -222,13 +222,30 @@ fn export_project(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
         s.status = "Could not write project XML files."
         return
     }
+    let preset_dir = "${s.job_dir}/plugins"
+    let ok_dir = try { std.sys.Fs.make_dir_all(preset_dir)?; true } catch { std.sys.IoError { .. } => false }
+    let ok_presets = ok_dir
+    if ok_dir {
+        for pf in built.preset_files {
+            let full = "${s.job_dir}/${pf.path}"
+            let okf = try { std.sys.write_text(full, pf.content)?; true } catch { std.sys.IoError { .. } => false }
+            if !okf { ok_presets = false }
+        }
+    }
+    if !ok_presets {
+        s.export_ok = false
+        s.status = "Could not write plugin preset files."
+        return
+    }
     let _ = try { std.sys.Fs.remove(s.out_path)?; true } catch { std.sys.IoError { .. } => false }
     let zcmd = std.sys.command("/usr/bin/zip")
     std.sys.arg(mut zcmd, "-q")
     std.sys.arg(mut zcmd, "-X")
+    std.sys.arg(mut zcmd, "-r")
     std.sys.arg(mut zcmd, s.out_path.clone())
     std.sys.arg(mut zcmd, "project.xml")
     std.sys.arg(mut zcmd, "metadata.xml")
+    std.sys.arg(mut zcmd, "plugins")
     std.sys.in_dir(mut zcmd, s.job_dir)
     let zres = try {
         let o = std.sys.Process.run_status(zcmd)?
