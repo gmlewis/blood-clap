@@ -1,0 +1,397 @@
+/// SoundMatch desktop app: load a target recording, search synth parameters with
+/// cross-entropy policy search (RL), audition target vs learned instrument, and export the
+/// result as a CLAP plugin built with Blood + a small C shim.
+namespace soundmatch
+
+const ITERATIONS: u64 = 120u64
+const POPULATION: u64 = 32u64
+const ELITES: u64 = 6u64
+const INIT_SIGMA: f32 = 0.25f32
+const MIN_SIGMA: f32 = 0.02f32
+const SMOOTHING: f32 = 0.75f32
+const EXTRA_SIGMA: f32 = 0.01f32
+const WINDOW_W: f32 = 1040.0f32
+const WINDOW_H: f32 = 780.0f32
+
+@derive(Copy, Eq)
+enum Msg {
+    LoadDialog,
+    StartTraining,
+    TrainTick,
+    StopTraining,
+    PlayTarget,
+    PlayResult,
+    ExportPlugin,
+    RevealExport,
+    Quit,
+}
+
+struct AppState {
+    // Loaded target
+    has_target: bool = false
+    target_name: str = ""
+    target_duration: f32 = 0.0f32
+    target_sr: f32 = 48000.0f32
+    target_hz: f32 = 0.0f32
+    pitch_hint: f32 = 0.5f32
+    target_samples: Vec<f32> = []
+    target_features: soundmatch.features.Features = soundmatch.features.empty_features()
+    // Policy search
+    trainer: Option<soundmatch.optimizer.Trainer> = .None
+    training: bool = false
+    train_done: bool = false
+    iteration: u64 = 0u64
+    best_reward: f32 = 0.0f32
+    mean_reward: f32 = 0.0f32
+    best_params: [f32; 24] = [0.5; 24]
+    // Export
+    export_root: str = ""
+    synth_src: str = ""
+    clap_inc: str = ""
+    blood_bin: str = ""
+    export_ok: bool = false
+    export_bundle: str = ""
+    export_dir: str = ""
+    export_log: str = ""
+    export_status: str = ""
+    // UI
+    status: str = "Load a recording to begin."
+}
+
+fn pct(x: f32) -> str {
+    std.text.fmt_f32_fixed(x * 100.0f32, 1u64)
+}
+
+fn fmt2(x: f32) -> str {
+    std.text.fmt_f32_fixed(x, 2u64)
+}
+
+fn hint_hz(hint: f32) -> f32 {
+    55.0f32 * std.f32.pow(4186.0f32 / 55.0f32, hint)
+}
+
+fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    AppState {
+        export_root: soundmatch.paths.resolve_export_root()
+        synth_src: soundmatch.paths.resolve_synth_src() ?? ""
+        clap_inc: soundmatch.paths.resolve_clap_include() ?? ""
+        blood_bin: soundmatch.paths.resolve_blood_bin()
+    }
+}
+
+fn load_into(mut s: AppState, path: str) -> () needs { std.sys.Fs, std.sys.Process } {
+    let t = try { soundmatch.io.load_target(path)? } catch {
+        e => {
+            s.status = "Could not load ${soundmatch.io.base_name(path)}: ${e.message}"
+            return
+        }
+    }
+    let feats = soundmatch.features.extract_features(t.samples.view_of(), t.sample_rate)
+    s.has_target = true
+    s.target_name = t.name.clone()
+    s.target_duration = t.duration_s
+    s.target_sr = t.sample_rate
+    s.pitch_hint = t.pitch_hint
+    s.target_hz = hint_hz(t.pitch_hint)
+    s.target_samples = move t.samples
+    s.target_features = move feats
+    s.trainer = .None
+    s.training = false
+    s.train_done = false
+    s.iteration = 0u64
+    s.best_reward = 0.0f32
+    s.mean_reward = 0.0f32
+    s.best_params = soundmatch.synth.default_params()
+    s.export_ok = false
+    s.export_bundle = ""
+    s.export_dir = ""
+    s.export_log = ""
+    s.export_status = ""
+    s.status = "Loaded ${s.target_name} (${fmt2(s.target_duration)} s, ${s.target_sr.to_u32()} Hz). Press Start training."
+}
+
+fn play_samples(samples: [f32], sr: f32, path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    try { soundmatch.io.write_wav_mono(path, samples, sr.to_u32())? } catch {
+        soundmatch.io.WavError { .. } => return false
+    }
+    soundmatch.io.play_file(path)
+    true
+}
+
+fn run_training_tick(mut s: AppState, mut cmds: ui.Cmds<Msg>) -> () {
+    if !s.training { return }
+    let seed = std.perf.now_ns() ^ 0x51ED_2701u64
+    let tr = s.trainer ?? soundmatch.optimizer.Trainer.new(s.pitch_hint, seed, INIT_SIGMA)
+    // (the trainer was seeded with grid_pitch when training started)
+    let cfg = soundmatch.optimizer.Config {
+        population: POPULATION
+        elites: ELITES
+        iterations: ITERATIONS
+        seed
+        init_sigma: INIT_SIGMA
+        min_sigma: MIN_SIGMA
+        smoothing: SMOOTHING
+        extra_sigma: EXTRA_SIGMA
+    }
+    let res = tr.step(s.target_features, cfg, s.target_sr, s.target_samples.len())
+    s.trainer = .Some(tr)
+    s.iteration = res.iteration
+    s.best_reward = res.best_reward
+    s.mean_reward = res.mean_reward
+    s.best_params = res.best_params
+    if tr.done {
+        s.training = false
+        s.train_done = true
+        s.status = "Training complete: best reward ${pct(s.best_reward)}% after ${s.iteration} iterations. Audition it, then build the CLAP plugin."
+    } else {
+        s.status = "Training: iteration ${s.iteration} / ${ITERATIONS}, best reward ${pct(s.best_reward)}%."
+        cmds.after(std.time.millis(4), Msg.TrainTick)
+    }
+}
+
+fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    match move msg {
+        .LoadDialog => {
+            let opts = ui.desktop.OpenFileOptions {
+                title: .Some("Choose a target sound recording")
+                prompt: .Some("Load")
+                allowed_extensions: ["wav", "aiff", "aif", "mp3", "m4a", "flac", "caf", "ogg"]
+            }
+            let picked = try { ui.desktop.open_files(opts)? } catch {
+                e => {
+                    s.status = "Could not open the file dialog: $e"
+                    .None
+                }
+            }
+            if picked is .Some(paths) {
+                if paths.len() > 0u64 { load_into(mut s, paths[0]) }
+            }
+        }
+        .StartTraining => {
+            if s.has_target && !s.training && !s.train_done {
+                s.training = true
+                let seed = std.perf.now_ns() ^ 0x51ED_2701u64
+                if s.trainer is .None {
+                    let start_pitch = soundmatch.optimizer.grid_pitch(s.target_features, s.target_sr, s.target_samples.len())
+                    s.trainer = .Some(soundmatch.optimizer.Trainer.new(start_pitch, seed, INIT_SIGMA))
+                }
+                s.status = "Training: sampling ${POPULATION} candidate instruments per iteration…"
+                cmds.after(std.time.millis(4), Msg.TrainTick)
+            }
+        }
+        .TrainTick => run_training_tick(mut s, mut cmds)
+        .StopTraining => {
+            if s.training {
+                s.training = false
+                s.status = "Paused at iteration ${s.iteration} / ${ITERATIONS}. Press Resume training to continue."
+            }
+        }
+        .PlayTarget => {
+            if s.has_target {
+                if play_samples(s.target_samples.view_of(), s.target_sr, "/tmp/soundmatch_target_preview.wav") {
+                    s.status = "Playing the target recording…"
+                } else {
+                    s.status = "Could not write the target preview WAV."
+                }
+            }
+        }
+        .PlayResult => {
+            if s.has_target {
+                let audio = soundmatch.synth.render_norm(s.best_params, s.target_sr, s.target_samples.len())
+                if play_samples(audio.view_of(), s.target_sr, "/tmp/soundmatch_result_preview.wav") {
+                    s.status = "Playing the learned instrument (reward ${pct(s.best_reward)}%)…"
+                } else {
+                    s.status = "Could not write the result preview WAV."
+                }
+            }
+        }
+        .ExportPlugin => {
+            if !s.has_target {
+                s.export_status = "Load a recording first."
+            } else if s.synth_src.is_empty() || s.clap_inc.is_empty() {
+                s.export_status = "Could not locate src/synth.blood or vendor/clap/include. Run the app from the repository directory."
+            } else {
+                let res = soundmatch.codegen.export_plugin(
+                    s.export_root, s.target_name, s.best_params, s.synth_src, s.clap_inc, s.blood_bin,
+                )
+                s.export_ok = res.ok
+                s.export_bundle = if res.ok { res.bundle.clone() } else { "" }
+                s.export_dir = res.dir.clone()
+                s.export_log = res.log.clone()
+                if res.ok {
+                    s.export_status = "Built ${res.bundle}. Copy it into ~/Library/Audio/Plug-Ins/CLAP (or to your Bitwig machine) and rescan."
+                    s.status = "CLAP plugin built."
+                } else {
+                    s.export_status = "Build failed — see the build log."
+                    s.status = "Plugin export failed."
+                }
+            }
+        }
+        .RevealExport => {
+            if s.export_ok && !s.export_bundle.is_empty() {
+                try { ui.desktop.reveal_file(s.export_bundle)? } catch { e => { let _ = e; () } }
+            }
+        }
+        .Quit => cmds.quit()
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(22.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(24.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let heading = v.style(ui.Style { font: ui.Font.sized(15.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let body = v.style(ui.Style { color: .Some(t.text) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let accent_text = v.style(ui.Style { color: .Some(t.accent), font: ui.Font.sized(13.0f32, ui.FACE_MEDIUM) })
+    let mono = v.style(ui.Style { font: ui.Font.sized(11.0f32, ui.FACE_MONO), color: .Some(t.muted) })
+    let card = v.style(ui.Style {
+        radius: 12.0f32
+        corners: .Squircle
+        bg: .Some(t.surface)
+        border_w: 1.0f32
+        border: .Some(t.border)
+        pad: ui.Insets.all(16.0)
+        clip_children: true
+    })
+    let pill = ui.Style { corners: .Capsule, bg: .Some(t.border), clip_children: true }
+    let fill = v.style(ui.Style { bg: .Some(t.accent), ..pill })
+    let frac = if ITERATIONS > 0u64 { (s.iteration.to_f32() / ITERATIONS.to_f32()).clamp(0.0f32, 1.0f32) } else { 0.0f32 }
+    let bar_w = 340.0f32 * frac
+    let can_start = s.has_target && !s.training && !s.train_done
+    let can_export = s.has_target && s.iteration > 0u64 && !s.training
+    let start_label = if s.train_done { "Trained" } else if s.training { "Training…" } else if s.iteration > 0u64 { "Resume training" } else { "Start training" }
+    let primary_sm = ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0f32 }
+    let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0f32 }
+
+    v.col("root", ui.Box { h: .Fill, gap: 12.0f32, style: root }) { mut v =>
+        // Header
+        v.col("header", ui.Box { gap: 2.0f32 }) { mut v =>
+            v.text("title", "SoundMatch", title)
+            v.text("subtitle", "Turn a recording into an instrument: RL searches synth/DSP parameters to match the sound, then exports a CLAP plugin for Bitwig Studio.", muted)
+        }
+
+        // Main two-column area
+        v.row("main", ui.Box { gap: 14.0f32, h: .Fill }) { mut v =>
+            v.col("left", ui.Box { gap: 12.0f32, w: .Fill, h: .Fill }) { mut v =>
+                // 1. Target recording
+                v.col("card_target", ui.Box { style: card, gap: 8.0f32 }) { mut v =>
+                    v.text("h1", "1 · Target recording", heading)
+                    if s.has_target {
+                        v.text("tinfo", "${s.target_name}   ·   ${fmt2(s.target_duration)} s   ·   ${s.target_sr.to_u32()} Hz   ·   pitch prior ≈ ${s.target_hz.to_u32()} Hz", accent_text)
+                        v.text("tinfo2", "Trimmed, peak-normalized mono analysis target: ${s.target_samples.len()} samples.", muted)
+                    } else {
+                        v.text("tinfo", "No recording loaded. Pick a one-shot or short phrase (WAV, AIFF, MP3, M4A, FLAC, CAF, OGG).", muted)
+                        v.text("tinfo2", "The app trims silence, normalizes the level, detects a pitch prior, and builds multi-resolution spectral features.", muted)
+                    }
+                    v.row("target_btns", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        ui.kit.button(mut v, "load", if s.has_target { "Load another…" } else { "Load audio file…" }, primary_sm, .Dark, Msg.LoadDialog)
+                        ui.kit.button(mut v, "play_t", "Play target", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Md, radius: 8.0f32, disabled: !s.has_target
+                        }, .Dark, Msg.PlayTarget)
+                    }
+                }
+
+                // 2. RL search
+                v.col("card_train", ui.Box { style: card, gap: 8.0f32 }) { mut v =>
+                    v.text("h2", "2 · Reinforcement learning search", heading)
+                    v.text("desc", "Cross-entropy policy search: each iteration samples ${POPULATION} candidate instruments from a Gaussian policy over 24 synth parameters, renders and scores them against the target (multi-resolution spectral + RMS envelope reward), then refits the policy toward the ${ELITES} best elites.", muted)
+                    v.row("progress", ui.Box { h: .Fixed(8.0f32), w: .Fixed(340.0f32), style: v.style(pill) }) { mut v =>
+                        v.rect("fill", ui.Box { w: .Fixed(bar_w), h: .Fill, style: fill })
+                    }
+                    v.row("stats_row", ui.Box { gap: 16.0f32, align: .Center }) { mut v =>
+                        v.text("iter", "Iteration ${s.iteration} / ${ITERATIONS}", body)
+                        v.text("best", "Best reward ${pct(s.best_reward)}%", accent_text)
+                        v.text("mean", "Mean ${pct(s.mean_reward)}%", muted)
+                    }
+                    v.row("train_btns", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        ui.kit.button(mut v, "start", start_label, ui.kit.ButtonStyle {
+                            kind: .Primary, size: .Lg, radius: 10.0f32, fill: true, disabled: !can_start
+                        }, .Dark, Msg.StartTraining)
+                        ui.kit.button(mut v, "stop", "Stop", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Lg, radius: 10.0f32, disabled: !s.training
+                        }, .Dark, Msg.StopTraining)
+                        ui.kit.button(mut v, "play_r", "Play result", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Lg, radius: 10.0f32, disabled: !(s.has_target && s.iteration > 0u64)
+                        }, .Dark, Msg.PlayResult)
+                    }
+                }
+
+                // Learned parameters
+                v.col("card_params", ui.Box { style: card, gap: 6.0f32, h: .Fill }) { mut v =>
+                    v.text("h2b", "Learned parameters (normalized 0–1)", heading)
+                    v.scroll("params_scroll", ui.Box { h: .Fill, gap: 3.0f32 }) { mut v =>
+                        for r in 0..12u64 {
+                            let i = r
+                            let j = r + 12u64
+                            v.row_ix(r, ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                                v.col("na", ui.Box { w: .Fixed(128.0f32) }) { mut v => v.text("n", soundmatch.synth.PARAM_NAMES[i], muted) }
+                                v.col("va", ui.Box { w: .Fixed(46.0f32) }) { mut v => v.text("val", fmt2(s.best_params[i]), body) }
+                                v.col("gap", ui.Box { w: .Fixed(18.0f32) }) { mut v => v.space() }
+                                v.col("nb", ui.Box { w: .Fixed(128.0f32) }) { mut v => v.text("n", soundmatch.synth.PARAM_NAMES[j], muted) }
+                                v.col("vb", ui.Box { w: .Fixed(46.0f32) }) { mut v => v.text("val", fmt2(s.best_params[j]), body) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right column: export + log
+            v.col("right", ui.Box { gap: 12.0f32, w: .Fixed(342.0f32), h: .Fill }) { mut v =>
+                v.col("card_export", ui.Box { style: card, gap: 8.0f32 }) { mut v =>
+                    v.text("h3", "3 · Export CLAP plugin", heading)
+                    v.text("desc2a", "Writes a Blood plugin (the trained synth) plus a", muted)
+                    v.text("desc2b", "small CLAP C shim, builds a macOS .clap bundle", muted)
+                    v.text("desc2c", "with your installed blood compiler, and reports it.", muted)
+                    ui.kit.button(mut v, "export", "Build CLAP plugin", ui.kit.ButtonStyle {
+                        kind: .Primary, size: .Lg, radius: 10.0f32, fill: true, disabled: !can_export
+                    }, .Dark, Msg.ExportPlugin)
+                    if s.export_ok {
+                        v.text("bundle", s.export_bundle, accent_text)
+                        ui.kit.button(mut v, "reveal", "Reveal in Finder", primary_sm, .Dark, Msg.RevealExport)
+                    }
+                    if !s.export_status.is_empty() {
+                        v.text("export_status", s.export_status, muted)
+                    }
+                    v.text("bitwig", "Bitwig: copy the .clap bundle to", mono)
+                    v.text("bitwig2", "~/Library/Audio/Plug-Ins/CLAP and rescan.", mono)
+                }
+
+                v.col("card_log", ui.Box { style: card, gap: 6.0f32, h: .Fill }) { mut v =>
+                    v.text("h4", "Build log", heading)
+                    v.scroll("log_scroll", ui.Box { h: .Fill, gap: 3.0f32 }) { mut v =>
+                        if s.export_log.is_empty() {
+                            v.text("empty", "No build output yet.", muted)
+                        } else {
+                            let lines = s.export_log.split("\n")
+                            let start = if lines.len() > 18u64 { lines.len() - 18u64 } else { 0u64 }
+                            for li in start..lines.len() {
+                                v.text("l${li}", lines[li], mono)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Footer
+        v.row("footer", ui.Box { gap: 10.0f32, align: .Center }) { mut v =>
+            v.text("status", s.status, muted)
+            v.space()
+            ui.kit.button(mut v, "quit", "Quit", ghost_sm, .Dark, Msg.Quit)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } {
+            let initial = init_state()
+            match std.sys.Env.var("SOUNDMATCH_TARGET") {
+                .Some(p) => if !p.is_empty() { load_into(mut initial, p) },
+                .None => (),
+            }
+            ui.app.run("SoundMatch", WINDOW_W, WINDOW_H, move initial, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+        }
+    }
+}

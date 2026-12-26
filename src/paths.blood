@@ -1,0 +1,118 @@
+/// Runtime path resolution: where the synth source, vendored CLAP headers, `blood` binary and
+/// default export directory live. Checks environment overrides, the current directory and the
+/// running executable's directory so the app works from the repo or from a copied binary.
+namespace soundmatch.paths
+
+pub fn dir_of(path: str) -> str {
+    let last = -1i64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' { last = i.to_i64() }
+        i += 1u64
+    }
+    if last < 0i64 { return "" }
+    let cut = last.to_u64()
+    if cut == 0u64 { "/" } else { path[0..cut].clone() }
+}
+
+fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn self_dir() -> Option<str> needs { std.sys.Process } {
+    let p = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return .None }
+    if p.is_empty() { .None } else { .Some(dir_of(p)) }
+}
+
+/// The `src/synth.blood` copied into generated plugins, or `.None` when unavailable.
+pub fn resolve_synth_src() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let candidates: Vec<str> = []
+    match std.sys.Env.var("SOUNDMATCH_SRC") {
+        .Some(v) => if !v.is_empty() { candidates.push(v.clone()) },
+        .None => (),
+    }
+    candidates.push("src/synth.blood")
+    if self_dir() is .Some(sd) {
+        candidates.push("$sd/src/synth.blood")
+        candidates.push("$sd/../src/synth.blood")
+        candidates.push("$sd/../Resources/src/synth.blood")
+        candidates.push("$sd/../../../src/synth.blood")
+    }
+    match std.sys.Env.var("SOUNDMATCH_HOME") {
+        .Some(h) => if !h.is_empty() { candidates.push("$h/src/synth.blood") },
+        .None => (),
+    }
+    for c in candidates {
+        if file_exists(c) { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Directory containing `clap/clap.h` (the vendored official CLAP headers).
+pub fn resolve_clap_include() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let candidates: Vec<str> = []
+    match std.sys.Env.var("SOUNDMATCH_CLAP_INCLUDE") {
+        .Some(v) => if !v.is_empty() { candidates.push(v.clone()) },
+        .None => (),
+    }
+    candidates.push("vendor/clap/include")
+    if self_dir() is .Some(sd) {
+        candidates.push("$sd/vendor/clap/include")
+        candidates.push("$sd/../vendor/clap/include")
+        candidates.push("$sd/../Resources/vendor/clap/include")
+        candidates.push("$sd/../../../vendor/clap/include")
+    }
+    match std.sys.Env.var("SOUNDMATCH_HOME") {
+        .Some(h) => if !h.is_empty() { candidates.push("$h/vendor/clap/include") },
+        .None => (),
+    }
+    for c in candidates {
+        if file_exists("$c/clap/clap.h") { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Absolute path (or bare name) of the `blood` compiler, for generated build scripts.
+pub fn resolve_blood_bin() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match std.sys.Env.var("BLOOD") {
+        .Some(v) => if !v.is_empty() { return v },
+        .None => (),
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(home) => {
+            if !home.is_empty() {
+                if file_exists("$home/.local/bin/blood") { return "$home/.local/bin/blood" }
+                if file_exists("$home/.blood/bin/blood") { return "$home/.blood/bin/blood" }
+            }
+        }
+        .None => (),
+    }
+    let cmd = std.sys.command("/usr/bin/which")
+    std.sys.arg(mut cmd, "blood")
+    let found = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return "blood"
+    }
+    let p = found.stdout.trim().clone()
+    if p.is_empty() { "blood" } else { p }
+}
+
+/// Directory under which exported plugin projects and `.clap` bundles are written.
+pub fn resolve_export_root() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("SOUNDMATCH_EXPORT_DIR") {
+        .Some(v) => if !v.is_empty() { return v },
+        .None => (),
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(h) => if !h.is_empty() { return "$h/Documents/SoundMatch" },
+        .None => (),
+    }
+    "exports"
+}
+
+/// Environment variable lookup that treats `""` as absent.
+pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.is_empty() { fallback } else { v },
+        .None => fallback,
+    }
+}

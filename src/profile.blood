@@ -1,0 +1,70 @@
+/// Micro-benchmark / reward probe: `blood run --release soundmatch.profile.main`.
+namespace soundmatch.profile
+
+fn out(msg: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(msg)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn log2f(x: f32) -> f32 { std.f32.log2(x) }
+fn pitch_p(hz: f32) -> f32 { log2f(hz / 55.0f32) / log2f(4186.0f32 / 55.0f32) }
+
+fn run() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let t = try { soundmatch.io.load_target("testdata/pluck.wav")? } catch { e => { let _ = e; return } }
+    let feats = soundmatch.features.extract_features(t.samples.view_of(), t.sample_rate)
+    let base = soundmatch.optimizer.prior_params()
+    // Candidates: saw at 221 Hz with various filter / envelope settings.
+    for variant in 0..5u64 {
+        let p = base
+        p[soundmatch.synth.P_PITCH] = pitch_p(221.0f32)
+        p[soundmatch.synth.P_SINE] = 0.0
+        p[soundmatch.synth.P_SAW] = 1.0
+        p[soundmatch.synth.P_SQUARE] = 0.0
+        p[soundmatch.synth.P_TRIANGLE] = 0.0
+        p[soundmatch.synth.P_UNISON_LEVEL] = 0.0
+        p[soundmatch.synth.P_FM_INDEX] = 0.0
+        p[soundmatch.synth.P_DETUNE] = 0.5
+        p[soundmatch.synth.P_ATTACK] = 0.1
+        p[soundmatch.synth.P_DECAY] = 0.42
+        p[soundmatch.synth.P_SUSTAIN] = 0.05
+        p[soundmatch.synth.P_FILTER_ENV_OCT] = 0.55
+        p[soundmatch.synth.P_FILTER_ENV_DECAY] = 0.5
+        p[soundmatch.synth.P_NOISE_LEVEL] = 0.3
+        p[soundmatch.synth.P_NOISE_DECAY] = 0.2
+        p[soundmatch.synth.P_DRIVE] = 0.05
+        // Band-pass variants at ~500-1500 Hz with a decaying resonant peak.
+        p[soundmatch.synth.P_FILTER_MODE] = 0.5
+        p[soundmatch.synth.P_FILTER_BLEND] = 1.0
+        p[soundmatch.synth.P_RESONANCE] = 0.25
+        p[soundmatch.synth.P_CUTOFF] = 0.52
+        p[soundmatch.synth.P_DECAY] = 0.48
+        p[soundmatch.synth.P_SUSTAIN] = 0.05
+        p[soundmatch.synth.P_FILTER_ENV_OCT] = 0.5
+        p[soundmatch.synth.P_FILTER_ENV_DECAY] = 0.35
+        if variant == 0u64 { p[soundmatch.synth.P_CUTOFF] = 0.45 }
+        if variant == 1u64 { p[soundmatch.synth.P_CUTOFF] = 0.52 }
+        if variant == 2u64 { p[soundmatch.synth.P_CUTOFF] = 0.60 }
+        if variant == 3u64 { p[soundmatch.synth.P_CUTOFF] = 0.68 }
+        if variant == 4u64 {
+            p[soundmatch.synth.P_CUTOFF] = 0.50
+            p[soundmatch.synth.P_RESONANCE] = 0.45
+            p[soundmatch.synth.P_FILTER_ENV_DECAY] = 0.30
+            p[soundmatch.synth.P_NOISE_LEVEL] = 0.45
+        }
+        let audio = soundmatch.synth.render_norm(p, t.sample_rate, t.samples.len())
+        let (total, sc0, sc1, sc2, b0, b1, b2, le) = soundmatch.features.candidate_breakdown(feats, audio.view_of(), t.sample_rate)
+        let _ = out("v$variant reward=${std.text.fmt_f32_fixed(soundmatch.features.reward_from_loss(total) * 100.0f32, 1u64)}% total=${std.text.fmt_f32_fixed(total, 2u64)} sc=(${std.text.fmt_f32_fixed(sc0, 2u64)},${std.text.fmt_f32_fixed(sc1, 2u64)},${std.text.fmt_f32_fixed(sc2, 2u64)}) b=(${std.text.fmt_f32_fixed(b0, 2u64)},${std.text.fmt_f32_fixed(b1, 2u64)},${std.text.fmt_f32_fixed(b2, 2u64)}) env=${std.text.fmt_f32_fixed(le, 2u64)}\n")
+        if variant == 2u64 {
+            let _ = try { soundmatch.io.write_wav_mono("/tmp/variant2.wav", audio.view_of(), t.sample_rate.to_u32())?; true } catch { soundmatch.io.WavError { .. } => false }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+    0u8
+}

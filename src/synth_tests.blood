@@ -1,0 +1,52 @@
+namespace soundmatch.synth
+
+test "render is finite, deterministic, and non-silent" {
+    let frames = 24000u64
+    let a = render_norm(default_params(), 48000.0, frames)
+    let b = render_norm(default_params(), 48000.0, frames)
+    assert a.len() == frames
+    let peak: f32 = 0.0
+    let finite = true
+    let same = true
+    for i in 0..frames {
+        let v = a[i]
+        if !std.f32.is_finite(v) { finite = false }
+        if std.f32.abs(v) > peak { peak = std.f32.abs(v) }
+        if v != b[i] { same = false }
+    }
+    assert finite
+    assert same
+    assert peak > 0.05
+}
+
+test "parameters change the rendered sound" {
+    let p1 = default_params()
+    let a = render_norm(p1, 48000.0, 12000u64)
+    let p2 = default_params()
+    p2[P_PITCH] = 0.8
+    let c = render_norm(p2, 48000.0, 12000u64)
+    let diff: f32 = 0.0
+    for i in 0..a.len() { diff += std.f32.abs(a[i] - c[i]) }
+    assert diff > 1.0
+}
+
+test "note off releases to silence" {
+    let sr = 48000.0
+    let p = default_params()
+    let patch = Patch.from_norm(p, sr)
+    let st = SynthState.new(sr)
+    for i in 0..N_PARAMS { st.p[i] = p[i] }
+    note_on(mut st, 60i32, 1.0)
+    let heard: f32 = 0.0
+    for _ in 0..2000u64 { heard += std.f32.abs(step(mut st, patch)) }
+    assert heard > 0.01
+    note_off(mut st)
+    for _ in 0..240000u64 { let _ = step(mut st, patch) }
+    assert st.active == 0u32
+    assert step(mut st, patch) == 0.0
+}
+
+test "midi transpose relative to middle C" {
+    assert std.f32.abs(midi_to_hz(440.0, 60i32) - 440.0) < 0.01
+    assert std.f32.abs(midi_to_hz(440.0, 72i32) - 880.0) < 0.5
+}

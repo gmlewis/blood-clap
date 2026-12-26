@@ -130,6 +130,13 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
     `CLAP_PARAM_IS_STEPPED=1<<0`, `CLAP_PARAM_IS_READONLY=1<<3`, `CLAP_PARAM_IS_AUTOMATABLE=1<<5`,
     `CLAP_PARAM_IS_MODULATABLE=1<<10`, `CLAP_PARAM_REQUIRES_PROCESS=1<<15`, `CLAP_PARAM_IS_ENUM=1<<16`.
     The `cookie` field sits between `flags` and `name` — easy to miss.
+  - `"clap.state"`: `clap_plugin_state_t { bool (*save)(plugin, const clap_ostream_t*);
+    bool (*load)(plugin, const clap_istream_t*); }`; `clap_ostream_t { void *ctx; i64 (*write)(
+    stream, const void *buf, u64 size); }`, `clap_istream_t { void *ctx; i64 (*read)(stream,
+    void *buf, u64 size); }` (loop until all bytes transferred; `<= 0` means EOF/error). After
+    `load` updates parameter values, call `host_params->rescan(host, CLAP_PARAM_RESCAN_VALUES |
+    CLAP_PARAM_RESCAN_TEXT)` (validator's state-reproducibility tests require it) — get the
+    host params vtable via `host->get_extension(host, CLAP_EXT_PARAMS)`.
   - Optional `"clap.latency"`: `clap_plugin_latency_t { u32 (*get)(const clap_plugin_t*) }`.
 - Event input: `const clap_input_events_t *in_events { void *ctx; u32 (*size)(list); const
   clap_event_header_t *(*get)(list, u32 index); }`. Core event space is 0 (`space_id`).
@@ -152,7 +159,11 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   `channel_count`.
 - On macOS a CLAP plugin is a bundle `Name.clap/Contents/MacOS/Name` (+ optional `Info.plist`);
   the host `dlopen`s the inner Mach-O and looks up `clap_entry`. Validate generated plugins
-  with `clap-validator` (cargo) and a local C host harness under `tests/` if present.
+  with `clap-validator` (install: `cargo install --git https://github.com/free-audio/clap-validator
+  --locked`; the crates.io crate of that name is an empty placeholder) and `tests/clap_host.c`
+  (compiled by `tools/validate_plugin.sh`). A plugin with audio-ports + note-ports + params +
+  state passes 35/44 validator tests; the 9 skipped are unimplemented optional extensions
+  (gui, tail, latency, audio-ports-config, voice-info, ...).
 
 ### Blood syntax reminders learned while writing the probe
 
@@ -162,40 +173,176 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
 - `extern service` ops take `= "c_symbol"` suffix or `@c_symbol(...)` attribute; end each op
   with `;` if followed by another op (or just separate lines as shown).
 
-## Blood packages used by this app
+## Dependencies and workspace (important)
 
-- `pkg/ui` + `pkg/ui/app` (`ui.app.run` / `ui.run`) for the native desktop window; `ui.desktop`
-  (`ui.desktop.Host.Live` + `DesktopSys`) for native file dialogs.
-- `pkg/audio`: WAV decode/encode (`audio.decode_wav_mono`, `audio.encode_wav_mono_*`,
-  `audio.write_wav*`), FFT (`audio.fft_radix2_inplace`, `audio.hann_window`), oscillators
-  (`PolyBlepOsc`, `OscShape`), filters (`CytomicSvf`, `LadderFilter`, `SvfMode`), etc.
-- Desktop UI wiring in `main`: `provide { ui.WindowHost, ui.desktop.DesktopSys, std.sys.FsSys,
-  ..., std.tasks.Tasks = std.tasks.PoolTasks } { provide { ui.desktop.Host.Live } { ... } }`.
-  Manifest deps need `allow_ffi: true` for `ui`, `ui.app`, `ui.desktop`; `ui` also
-  `allow_callbacks: ["blood_ui_live_relayout_cb"]`.
-- Audio playback in the app: spawn `/usr/bin/afplay <file>` detached (macOS) via
-  `std.sys.spawn_io` + `IoChild.detach`; no CoreAudio bindings exist in Blood packages.
-- Other input formats (mp3/m4a/aiff/...): convert with macOS `/usr/bin/afconvert -f WAVE -d
-  LEI16 ...` to a temp WAV, then decode with `audio.decode_wav_mono`.
+- `blood pkg add` clones the whole `anomalyco/blood` repository into its cache; on this network
+  that took >4 minutes and failed mid-clone ("pkg: /usr/bin/git failed"). Do **not** rely on it.
+  Instead, the required packages are vendored under `pkg/` (copied from a local checkout of
+  `~/src/github.com/anomalyco/blood/pkg`: `ui` with nested `app`/`desktop`/`tokens`/`authority`/
+  `doc`/`handoff`/`render_plan`, plus `abi`, `gpu`, `motion`, `verify`; unused nested packages
+  `ui/android`, `ui/examples`, `ui/inbox`, `ui/terminal`, `ui/web`, `abi/export_tests` were
+  removed to keep the workspace loadable).
+- `workspace.blood` is `Workspace { members: ["pkg/**", "."] }` — the root package must be
+  listed with `"."` or `blood` ignores `src/` entirely (`blood test --list` shows nothing).
+- Root `package.blood` has `src: "src"`, `caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler,
+  .Stdio]` and deps `ui`, `ui.app`, `ui.desktop` each with `allow_ffi: true`. For local workspace
+  deps, `allow_callbacks` is refused ("wants callbacks approved only on an external (.Blood or
+  .Git) dependency"); plain `allow_ffi: true` is enough.
+- Tests that need files/processes use `provide { std.sys.Host } { ... }` (providing
+  `std.sys.FsSys` directly fails: "package does not declare capability .Ffi"). A non-entry
+  `pub fn main()` (e.g. `src/profile.blood`) should call a private `fn run() needs { std.sys.Fs,
+  std.sys.Process, std.sys.Stdio }` from `provide { std.sys.Host } { run() }`; putting the needs
+  directly in a non-entry main made the compiler demand every Host capability (e.g. `.Net`).
+- App main wiring: `provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys } { provide {
+  ui.desktop.Host.Live } { ... ui.app.run("SoundMatch", w, h, state, draw, { mut s, move msg,
+  mut cmds => on(mut s, move msg, mut cmds) }) } }`; `on` may declare
+  `needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host }` because it is called from
+  an inline closure passed to the `@inline` runner.
+- File dialogs: `ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(..), prompt:
+  .Some(..), allowed_extensions: [...] })` returns `Option<Vec<str>>`. Tested via coordinate
+  clicks (AppleScript `System Events click at {x, y}` in points = screenshot-pixels / 2 on a
+  Retina display; UI buttons are not exposed as AX buttons, `click button ...` fails).
+- Audio playback: `std.sys.spawn_io(std.sys.command("/usr/bin/afplay") + arg, SpawnOptions {
+  stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached:
+  true })` then `match child.detach() { .Ok(_) => (), .Err(IoDetachError { child, .. }) =>
+  child.abort() }` (`let _ = child.detach()` fails `linear_not_consumed`).
+- Input formats: try native WAV decode; on failure run `/usr/bin/afconvert -f WAVE -d LEI16 in
+  out.wav` and decode that. `std.sys.Process.run` returns `Output` with `.status`, `.stdout`,
+  `.stderr`; use `run_status` when a non-zero exit should be inspected rather than failing.
+- `provide { std.sys.Host }` is not allowed in non-entry mains with limited caps; see above.
 
-## Project layout (SoundMatch)
+## SoundMatch implementation notes (current state)
 
-- `src/target.blood` — load WAV (or convert) → mono f32 target at 48 kHz, normalized.
-- `src/features.blood` — multi-resolution log-magnitude STFT features + reward.
-- `src/synth.blood` — learned instrument architecture (single-voice synth: oscillators /
-  FM / modal partials / noise / pitch & amp envelopes / SVF filter) + parameter mapping.
-- `src/optimizer.blood` — cross-entropy-method policy search (sampled population, elite
-  refit, exploration decay), deterministic with a seed; reports best reward per iteration.
-- `src/codegen.blood` — writes the learned instrument as a CLAP plugin project: `plugin.blood`
-  (synth + `@c_fn` exports), `shim.c` (clap_entry/factory/vtables/params/state allocation),
-  `clap_min.h` (CLAP ABI subset), `build.sh` (blood staticlib → cc -dynamiclib -force_load →
-  `Name.clap/Contents/MacOS/Name` + Info.plist).
-- `src/main.blood` — desktop UI: load file, train (tick-driven via `ui.Cmds.after`), play
-  target/result, export & build plugin.
+- **No dependency on `pkg/audio`**: WAV decode/encode, FFT, Hann window, and playback live in
+  `src/io.blood` and `src/features.blood` (pure Blood), so the synth core and generated plugin
+  are self-contained beyond `std`. Target analysis runs at the recording's native sample rate
+  (8–192 kHz allowed); the synth is parameterized in Hz/seconds so it renders identically at a
+  host's sample rate. `MAX_TARGET_SECONDS = 1.5`.
+- **Synth** (`src/synth.blood`, `N_PARAMS = 24`): pitch (log 55–4186 Hz), waveform weights
+  (sine/saw/square/triangle, normalized; all <= 0.05 -> sine), detune cents, unison level, FM
+  ratio/index/decay, pitch env amount/decay, attack/decay/sustain amp env (note-off release
+  uses the decay time), SVF filter cutoff/resonance/env amount/env decay plus `P_FILTER_MODE`
+  (0 LP -> 0.5 BP -> 1 HP) and `P_FILTER_BLEND` (dry/filter mix), noise level/decay, drive.
+  `SynthState` is `@repr(C) @derive(Copy)` with `p: [f32; 24]` (kept in C-owned memory in the
+  plugin). `Patch.from_norm(p, sr)` computes all per-sample coefficients; `step(mut st, patch)`
+  renders one sample; `render_norm(p, sr, frames)` is the trainer path; `note_on(st, key,
+  velocity)` maps MIDI key 60 to the learned base pitch and transposes other keys.
+  Hot-path perf: avoid `std.f32.floor` in per-sample code (use `to_i32().to_f32()` floor helper),
+  skip FM/unison/noise/filter-env work when their parameters are ~0. Release build: ~7–8 ms to
+  render 1 s of audio; dev build ~4–5x slower (`blood test`/`blood run` default to dev).
+- **Features / reward** (`src/features.blood`): three scales (512/256, 2048/1024, 4096/2048 with
+  band counts 24/36/48). Per scale store window-normalized linear magnitude frames (`m*`) and
+  log band energies (`b*`, geometric bands 40 Hz–16 kHz, `ln(1e-3 + energy)`); plus 10 ms
+  log-RMS frames (`env`). Loss = `0.25*SC512 + 0.35*SC2048 + 0.40*SC4096 + 0.10*b0 + 0.12*b1 +
+  0.12*b2 + 0.35*env`, where SC is mean per-frame spectral convergence
+  `||ref - cand|| / ||ref||`; reward = `1/(1 + loss)`. Rationale: pure log-mag STFT loss was
+  dominated by near-silent high bins (candidate scored ~44% while sounding like a sine);
+  log-band-only loss matched the envelope/tilt but let a single tone score ~65%; adding
+  spectral convergence + a BP filter mode made the optimizer find the real harmonic series
+  (bell ~70% reward / loss 0.42, pluck ~60% / loss 0.66 after 120–180 iters at pop 32).
+- **Optimizer** (`src/optimizer.blood`): CEM over a diagonal Gaussian policy, `Trainer` is
+  `@derive(Copy)`; `prior_params()` is a playable patch, `grid_pitch(target, sr, frames)` sweeps
+  25 log pitches × {LP, BP} modes (~0.5 s in release) to seed the pitch mean. UI config:
+  120 iterations, population 32, elites 6, init_sigma 0.25, smoothing 0.75, extra_sigma 0.01,
+  min_sigma 0.02. Each iteration is one `on` tick (`cmds.after(std.time.millis(4),
+  Msg.TrainTick)`), ~0.1–0.3 s per iteration in release, so the UI stays responsive (Stop
+  takes effect between iterations). Training runs ~10–25 s for 0.6–0.9 s fixtures.
+- **Codegen** (`src/codegen.blood`): generated project dir `<export_root>/SoundMatch-<slug>.source`
+  with `package.blood` (name `soundmatch_plugin`, `ffi: Ffi { symbols: ["sm_*"] }`),
+  `plugin.blood` (= `src/synth.blood` text with `namespace soundmatch.synth` replaced by
+  `namespace soundmatch_plugin.synth`, plus `sm_*` `@export`s), `shim.c` (embedded in
+  `SHIM_TEMPLATE` with `@SLUG@`, `@DISPLAY@`, `@DEFAULTS@` placeholders; defaults are the
+  learned params formatted to 6 decimals), `Info.plist`, `build.sh` (blood staticlib ->
+  `cc -O2 -std=c11 -c shim.c -I<abs clap include>` -> `cc -dynamiclib -Wl,-force_load,
+  libsmplugin.a shim.o -o dist/<Name>.clap/Contents/MacOS/<Name>`). `export_plugin` runs
+  `/bin/sh build.sh` with `in_dir`, checks `status is .Code { code: 0 }`, and returns
+  `{ ok, dir, bundle, log }`. `abs_dir()` prepends `$PWD` when the clap include path is
+  relative (build.sh `cd`s to its own dir first). The generated `plugin.blood` reads the synth
+  source at export time via `resolve_synth_src()` (so the app must be run from the repo or
+  have a binary beside `src/`; env `SOUNDMATCH_SRC` overrides). The C shim implements entry,
+  factory, plugin vtable, audio-ports (stereo out), note-ports (CLAP + MIDI), params (24
+  automatables with default = learned value), state (magic "SMP1" + 24 f64, rescan on load) and
+  sample-accurate event splitting (NOTE_ON/OFF/CHOKE, PARAM_VALUE, MIDI 0x90/0x80). It ignores
+  host callbacks (host pointer stored only for the state-load rescan).
+- **Standalone host**: `tests/clap_host.c` (36 checks, compile with
+  `cc -std=c11 -Ivendor/clap/include tests/clap_host.c -ldl`); `tools/validate_plugin.sh`
+  compiles and runs it plus `clap-validator`. `tools/install_plugin.sh <bundle> [host]` copies
+  to `~/Library/Audio/Plug-Ins/CLAP` locally or via `scp` to a remote host.
+- **Env vars**: `SOUNDMATCH_TARGET` preloads an audio file at app launch; `SOUNDMATCH_EXPORT_DIR`
+  overrides the export root (`~/Documents/SoundMatch` default); `SOUNDMATCH_SRC`,
+  `SOUNDMATCH_CLAP_INCLUDE`, `SOUNDMATCH_HOME`, `BLOOD` as in README.
+- **Dev helpers**: `src/train_cli.blood` (headless trainer: target, out_dir, iterations,
+  population, init_sigma, smoothing, extra_sigma, seed; writes best.wav + prints breakdown),
+  `src/export_demo.blood` (fixed patch export to `/tmp/soundmatch-demo`), `src/profile.blood`
+  (hand-patch reward probe). Keep `src/synth.blood` and the `SHIM_TEMPLATE` param names/count
+  in sync when changing `N_PARAMS` (currently 24).
 
-## Commands
+## CLAP Harness app (harness/ package)
 
-- `blood test` (inner loop; selects tests reached) ; final gate: `blood check`, `blood lint`.
-- `blood build soundmatch.main -o soundmatch` (or `--dev`).
-- Generated plugin build lives in `src/codegen.blood`'s `build.sh` (runs `blood build` from
-  the generated package dir, linking against the installed `blood` on PATH).
+- **Architecture**: Blood UI (`harness/main.blood`, `pkg/ui`) + a C host engine (`harness/host_engine.c`)
+  linked into the same executable via `ffi: Ffi { symbols: ["hx_*"], common: Link { c_sources:
+  ["host_engine.c"], include_dirs: ["."] }, macos: Link { frameworks: ["AudioToolbox", "CoreAudio",
+  "CoreFoundation", "Foundation"] } }`. Blood calls the `hx_*` C ABI under `provide { Hx, ... }`
+  (Hx is an `extern service` declared in `harness/main.blood`); no Blood code runs on the audio
+  thread. Register the package in workspace.blood as a member (`"harness"`); build with
+  `blood build clap_harness.main -o clap_harness`.
+- **CLAP headers for the C source**: `Link.include_dirs` is confined to the package directory, so
+  `vendor/clap/include/clap` is copied to `harness/clap/` (`#include "clap/clap.h"` resolves from
+  the source file's directory). Keep the two copies in sync when upgrading CLAP.
+- **Engine details**: single global library (dlopen + `clap_entry.init/get_factory`) and single
+  open plugin instance; host extensions implemented: params (rescan/clear/request_flush),
+  state (mark_dirty), latency/tail (changed), note-ports, audio-ports, thread-check
+  (`_Thread_local bool t_audio_thread`); host callbacks request_restart/request_callback are
+  handled in `hx_poll()` on the UI thread (`hx_poll` reactivates the plugin and restarts the
+  audio queue). `AudioQueue` 48 kHz stereo float32, 3 × 512-frame buffers; callback runs
+  `plugin->process` under `g_plugin_lock` with events popped from a mutex-protected queue
+  (note on/off, param value) converted to `clap_event_note_t` or `clap_event_midi_t` depending on
+  the port's `supported_dialects`, and `clap_event_param_value_t`. Input audio ports receive a
+  quiet 220 Hz sine test tone. Output supports up to `HX_MAX_PORTS=8` ports (first port's two
+  channels are interleaved to AudioQueue; extra channels share a scratch buffer). Buffer
+  capacity is 4096 frames; params capped at 512; events 64/block.
+- **C gotchas**: C11 has no `atomic_float` typedef (`_Atomic float` works); declare forward
+  prototypes (`hx_close`) before use; `-fvisibility=hidden` on `c_sources` is fine because the
+  executable's own objects resolve the symbols internally.
+- **Blood UI**: knobs are custom: `v.col` → `v.stack` → `v.canvas` (`ui.canvas.Ctx.tri_solid` fan
+  for the knob body, `arc` rim, `ring` value track/fill, `line` pointer) + `v.on_drag` mapping
+  `(ev.x - ev.rect.x) / ev.rect.w` to a 0..1 ratio (same pattern as `ui.kit.slider`; real mouse
+  drags work, AX `click at` via System Events does not trigger drag Start). Canvas limits per
+  canvas: 256 strokes, 128 triangles, 128 tris/32 triangles per knob. `ui.kit.switch` has
+  padding `left 16, right size.w + 32`, so in a row after `v.space()` give it a fixed-width
+  parent of ~176 pt or its label truncates to "Hold...". `ui.kit.slider`/`ui.kit.meter` work
+  directly. Use `v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods {}, Msg.NoteDown(60))` for computer
+  keyboard shortcuts (uppercase folds to lowercase in the UI engine).
+- **Scanning**: Blood uses `std.sys.Fs.list` recursively (depth-limited) on
+  `~/Library/Audio/Plug-Ins/CLAP`, `/Library/Audio/Plug-Ins/CLAP`, `CLAP_PATH`, and
+  `~/Documents/SoundMatch` (depth 4 reaches `.source/dist/*.clap`). `CLAP_HARNESS_PLUGIN` preloads
+  a bundle at launch (if the env path differs from the scanned copy it is appended to the list).
+  `open_bundle_path` resolves a bundle dir or executable file in C (`Contents/MacOS/<stem>`, then
+  any regular file), stores `g_bundle_path` for `clap_entry.init(plugin_path)`.
+- **State**: Save/Load state writes `~/Documents/SoundMatch/clap_harness_state.bin` via the
+  plugin's `clap.state` extension; on load the engine re-reads `params.get_value` and Blood
+  refreshes knobs. After `state.load` the plugin may call host-params `rescan`, which sets
+  `g_params_dirty` and makes the UI re-fetch params on the next tick.
+- **Meter/tick**: level is `hx_level()` = peak since last call (atomic exchange), decayed in the
+  UI tick (`Msg.Tick` scheduled every 50 ms; first tick is armed at the end of any `on` turn
+  because `ui.app.run` has no initial message).
+- `blood lint harness` is clean (0 findings); tests in `harness/harness_tests.blood` cover pure
+  helpers only (engine needs a real audio device/plugin).
+
+## App bundles and icons
+
+- Icons: `tools/make_icons.py` draws 2048px supersampled masters with Pillow/numpy and builds
+  `.icns` via `iconutil -c icns` (10 iconset sizes) into `assets/icons/{SoundMatch,
+  CLAPHarness}.icns` plus `_1024.png` previews. Re-run only when editing artwork.
+- `tools/package_apps.sh [soundmatch_bin] [clap_harness_bin]` creates `SoundMatch.app` and
+  `CLAP Harness.app` at the repo root (Info.plist with `CFBundleIconFile=AppIcon`, PkgInfo,
+  AppIcon.icns, copied binaries). `SoundMatch.app/Contents/Resources/` also carries
+  `src/synth.blood` and `vendor/clap/include`. `tools/build_apps.sh` builds both binaries and
+  packages them. `.app` bundles and loose binaries are gitignored build outputs.
+- **Finder-launch requirements**: double-clicked apps get cwd `/` and a minimal PATH. `paths.blood`
+  therefore also checks `$self_dir/../Resources/src/synth.blood`, `$self_dir/../../../src/synth.blood`
+  (and the same for `vendor/clap/include`) and `~/.local/bin/blood`, `~/.blood/bin/blood` before
+  falling back to `which blood`. Verified: launching `SoundMatch.app/Contents/MacOS/soundmatch`
+  from `/` with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` trained and exported a plugin successfully.
+- `qlmanage -t` hung when rendering app thumbnails in this session; `iconutil`, `plutil -lint`,
+  and a Finder window screenshot confirmed the bundles/icons.

@@ -1,0 +1,28 @@
+namespace soundmatch.codegen
+
+test "slugify and display_title produce safe names" {
+    assert slugify("Bell_01.wav") == "bell-01-wav"
+    assert slugify("  ___  ") == "instrument"
+    assert slugify("Fm Bell!") == "fm-bell"
+    assert display_title("/tmp/Soft_Bell.wav") == "Soft Bell"
+    assert display_title("x") == "x"
+}
+
+test "export_plugin writes, builds, and bundles a CLAP plugin" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("soundmatch_export")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let out_root = td.join("out")?
+        let synth_src = soundmatch.paths.resolve_synth_src() ?? "src/synth.blood"
+        let clap_inc = soundmatch.paths.resolve_clap_include() ?? "vendor/clap/include"
+        let blood_bin = soundmatch.paths.resolve_blood_bin()
+        let params = soundmatch.synth.default_params()
+        params[soundmatch.synth.P_PITCH] = 0.5
+        let res = export_plugin(out_root, "Bell Demo.wav", params, synth_src, clap_inc, blood_bin)
+        if !res.ok { dbg(res.log.clone()) }
+        assert res.ok
+        let binary = "$out_root/SoundMatch-bell-demo-wav.source/dist/SoundMatch-bell-demo-wav.clap/Contents/MacOS/SoundMatch-bell-demo-wav"
+        let exists = try { std.sys.Fs.exists(binary)? } catch { std.sys.IoError { .. } => false }
+        assert exists
+    }
+}

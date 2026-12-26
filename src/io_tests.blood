@@ -1,0 +1,60 @@
+namespace soundmatch.io
+
+test "wav encode/decode round trip preserves mono samples" {
+    let frames = 4800u64
+    let src = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let t = i.to_f32() / 48000.0
+        src.push(std.f32.sin(t * 440.0 * 6.2831853) * 0.5)
+    }
+    let bytes = encode_wav_mono_i16(src.view_of(), 48000u32)
+    assert bytes.len() == 44u64 + frames * 2u64
+    let clip = decode_wav_mono(bytes.view_of())?
+    assert clip.sample_rate == 48000u32
+    assert clip.samples.len() == frames
+    let err: f32 = 0.0
+    for i in 0..frames { err += std.f32.abs(clip.samples[i] - src[i]) }
+    assert err / frames.to_f32() < 0.001
+}
+
+test "decode rejects non-wav bytes" {
+    let junk: Vec<u8> = [1u8, 2u8, 3u8, 4u8, 5u8]
+    let failed = try { let _ = decode_wav_mono(junk.view_of())?; false } catch { WavError { .. } => true }
+    assert failed
+}
+
+test "prepare_target trims silence, normalizes peak, and keeps frames" {
+    let sr = 48000u32
+    let n = 48000u64
+    let raw = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = if i >= 4800u64 && i < 4800u64 + 9600u64 {
+            std.f32.sin(i.to_f32() * 0.05) * 0.25
+        } else { 0.0 }
+        raw.push(v)
+    }
+    let (out, hint) = prepare_target(raw.view_of(), sr)
+    assert out.len() >= 9600u64
+    let peak: f32 = 0.0
+    for v in out { if std.f32.abs(v) > peak { peak = std.f32.abs(v) } }
+    assert std.f32.abs(peak - 1.0) < 0.001
+    assert out[0] != 0.0
+    assert hint >= 0.0 && hint <= 1.0
+}
+
+test "pitch hint finds a clean sine" {
+    let sr = 48000.0f32
+    let n = 4800u64
+    let s = Vec.with_capacity(n)
+    for i in 0..n {
+        s.push(std.f32.sin(i.to_f32() * 440.0 * 6.2831853 / sr) * 0.5)
+    }
+    let hint = estimate_pitch_hint(s.view_of(), sr)
+    let hz = 55.0 * std.f32.pow(4186.0 / 55.0, hint)
+    assert std.f32.abs(hz - 440.0) < 25.0
+}
+
+test "base_name returns last component" {
+    assert base_name("/a/b/sound.wav") == "sound.wav"
+    assert base_name("clip.wav") == "clip.wav"
+}

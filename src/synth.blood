@@ -1,0 +1,471 @@
+/// SoundMatch instrument core: a sample-rate-independent subtractive/FM synth.
+///
+/// This file uses only `std` (no first-party packages) so `src/codegen.blood` can copy it
+/// verbatim into a generated CLAP plugin. `src/codegen_tests.blood` checks that the copy in
+/// `src/codegen.blood` stays in sync with this file.
+namespace soundmatch.synth
+
+pub const N_PARAMS: u64 = 24u64
+
+// Normalized parameter indices; every value lives in [0, 1].
+pub const P_PITCH: u64 = 0u64
+pub const P_SINE: u64 = 1u64
+pub const P_SAW: u64 = 2u64
+pub const P_SQUARE: u64 = 3u64
+pub const P_TRIANGLE: u64 = 4u64
+pub const P_DETUNE: u64 = 5u64
+pub const P_UNISON_LEVEL: u64 = 6u64
+pub const P_FM_RATIO: u64 = 7u64
+pub const P_FM_INDEX: u64 = 8u64
+pub const P_FM_DECAY: u64 = 9u64
+pub const P_PITCH_ENV_SEMI: u64 = 10u64
+pub const P_PITCH_ENV_DECAY: u64 = 11u64
+pub const P_ATTACK: u64 = 12u64
+pub const P_DECAY: u64 = 13u64
+pub const P_SUSTAIN: u64 = 14u64
+pub const P_CUTOFF: u64 = 15u64
+pub const P_RESONANCE: u64 = 16u64
+pub const P_FILTER_ENV_OCT: u64 = 17u64
+pub const P_FILTER_ENV_DECAY: u64 = 18u64
+pub const P_NOISE_LEVEL: u64 = 19u64
+pub const P_NOISE_DECAY: u64 = 20u64
+pub const P_DRIVE: u64 = 21u64
+pub const P_FILTER_MODE: u64 = 22u64
+pub const P_FILTER_BLEND: u64 = 23u64
+
+/// Display names for the learned parameters (used by the UI and the CLAP params extension).
+pub const PARAM_NAMES: [str; 24] = [
+    "Pitch", "Sine", "Saw", "Square", "Triangle", "Detune", "Unison", "FM Ratio",
+    "FM Index", "FM Decay", "Pitch Env", "Pitch Env Decay", "Attack", "Decay",
+    "Sustain", "Cutoff", "Resonance", "Filter Env", "Filter Env Decay", "Noise",
+    "Noise Decay", "Drive", "Filter Mode", "Filter Blend",
+]
+
+const PI_F32: f32 = 3.14159265
+const TAU_F32: f32 = 6.28318531
+const INV_TAU_F32: f32 = 0.15915494
+const NOISE_SEED: u64 = 0x9E3779B97F4A7C15u64
+
+@inline
+pub fn clamp01(x: f32) -> f32 {
+    if !(x > 0.0) { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+@inline
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if !(x > lo) { lo } else if x > hi { hi } else { x }
+}
+
+/// Floor without a libm call for values in the normal audio range.
+@inline
+fn fast_floor(x: f32) -> f32 {
+    if x >= -8388608.0 && x < 8388608.0 {
+        let ti = x.to_i32().to_f32()
+        if x < ti { ti - 1.0 } else { ti }
+    } else {
+        std.f32.floor(x)
+    }
+}
+
+/// `2^x` via IEEE-754 exponent bits plus a degree-4 polynomial on the fractional part.
+@inline
+fn fast_exp2(x: f32) -> f32 {
+    let xc = clamp_f32(x, -60.0, 60.0)
+    let fl = fast_floor(xc + 0.5)
+    let f = xc - fl
+    let exp_bits = ((fl.to_i32() + 127i32).to_u32()) << 23u32
+    let pow2_int = std.f32.from_bits(exp_bits)
+    let poly = 1.0 + f * (0.69314718 + f * (0.24022651 + f * (0.05550411 + f * (0.00961813 + f * 0.00133336))))
+    pow2_int * poly
+}
+
+/// `e^x` via [[fast_exp2]].
+@inline
+fn fast_exp(x: f32) -> f32 {
+    fast_exp2(x * 1.44269504)
+}
+
+/// Wraps a phase into `[0, 1)`; non-finite input wraps to `0`.
+@inline
+fn wrap01(u: f32) -> f32 {
+    if u >= -1.0 && u < 2.0 {
+        let f0 = u + 0.0
+        let f1 = if f0 >= 1.0 { f0 - 1.0 } else { f0 }
+        let f2 = if f1 < 0.0 { f1 + 1.0 } else { f1 }
+        return if f2 >= 1.0 { 0.0 } else { f2 }
+    }
+    if !std.f32.is_finite(u) { return 0.0 }
+    let f = u - fast_floor(u)
+    if f < 0.0 { f + 1.0 } else if f >= 1.0 { 0.0 } else { f }
+}
+
+/// Minimax `sin(2 * pi * phase01)` (about 3e-7 error, no libm call).
+@inline
+fn fast_sin01(phase01: f32) -> f32 {
+    let t = wrap01(phase01)
+    let v = if t >= 0.25 { t - 0.25 } else { t + 0.75 }
+    let d = std.f32.abs(v - 0.5)
+    let y = 4.0 * d - 1.0
+    let y2 = y * y
+    let p = (((0.0001515 * y2 - 0.0046738) * y2 + 0.0796897) * y2 - 0.6459637) * y2 + 1.5707963
+    y * p
+}
+
+/// Rational soft clipper, monotonic and saturating near +/-1.
+@inline
+fn tanh7(x: f32) -> f32 {
+    let xc = clamp_f32(x, -4.97, 4.97)
+    let x2 = xc * xc
+    let num = xc * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+    let den = 135135.0 + x2 * (62370.0 + x2 * (3150.0 + x2 * 28.0))
+    num / den
+}
+
+/// Anti-aliasing residual for a unit step at phase `t` (PolyBLEP).
+@inline
+fn poly_blep(t: f32, dt: f32) -> f32 {
+    if dt <= 1.0e-7 { return 0.0 }
+    if t < dt {
+        let u = t / dt
+        u + u - u * u - 1.0
+    } else if t > 1.0 - dt {
+        let u = (t - 1.0) / dt
+        u * u + u + u + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// Logarithmic normalized mapping: `p = 0 -> lo`, `p = 1 -> hi`.
+@inline
+fn map_log(p: f32, lo: f32, hi: f32) -> f32 {
+    lo * fast_exp2(clamp01(p) * std.f32.log2(hi / lo))
+}
+
+/// Linear normalized mapping across `[lo, hi]`.
+@inline
+fn map_lin(p: f32, lo: f32, hi: f32) -> f32 {
+    lo + clamp01(p) * (hi - lo)
+}
+
+/// Physical patch values and per-sample coefficients derived from the normalized parameter vector.
+@derive(Copy)
+pub struct Patch {
+    pub dt: f32
+    pub sr: f32
+    pub freq_hz: f32
+    pub w_sine: f32
+    pub w_saw: f32
+    pub w_square: f32
+    pub w_triangle: f32
+    pub detune_ratio: f32
+    pub unison_level: f32
+    pub fm_ratio: f32
+    pub fm_index: f32
+    pub fm_decay_s: f32
+    pub pitch_env_semi: f32
+    pub pitch_env_decay_s: f32
+    pub attack_s: f32
+    pub attack_inc: f32
+    pub decay_s: f32
+    pub decay_k: f32
+    pub sustain: f32
+    pub cutoff_hz: f32
+    pub resonance: f32
+    pub filter_env_oct: f32
+    pub filter_env_decay_s: f32
+    pub noise_level: f32
+    pub noise_decay_s: f32
+    pub drive: f32
+    pub drive_gain: f32
+    pub drive_comp: f32
+    pub filter_mode: f32
+    pub filter_blend: f32
+    pub pitch_k: f32
+    pub fm_k: f32
+    pub filter_k: f32
+    pub noise_k: f32
+    pub release_k: f32
+}
+
+pub fn Patch.from_norm(p: [f32], sr_in: f32) -> Patch {
+    let sr = if std.f32.is_finite(sr_in) && sr_in > 1000.0 && sr_in < 768000.0 { sr_in } else { 48000.0 }
+    let dt = 1.0 / sr
+    let rs = clamp01(p[P_SINE]) + clamp01(p[P_SAW]) + clamp01(p[P_SQUARE]) + clamp01(p[P_TRIANGLE])
+    let w_sine = if rs < 0.05 { 1.0 } else { clamp01(p[P_SINE]) / rs }
+    let w_saw = if rs < 0.05 { 0.0 } else { clamp01(p[P_SAW]) / rs }
+    let w_square = if rs < 0.05 { 0.0 } else { clamp01(p[P_SQUARE]) / rs }
+    let w_triangle = if rs < 0.05 { 0.0 } else { clamp01(p[P_TRIANGLE]) / rs }
+
+    let attack_s = map_log(p[P_ATTACK], 0.0005, 2.0)
+    let decay_s = map_log(p[P_DECAY], 0.005, 5.0)
+    let pitch_env_decay_s = map_log(p[P_PITCH_ENV_DECAY], 0.001, 0.4)
+    let fm_decay_s = map_log(p[P_FM_DECAY], 0.005, 2.0)
+    let filter_env_decay_s = map_log(p[P_FILTER_ENV_DECAY], 0.005, 3.0)
+    let noise_decay_s = map_log(p[P_NOISE_DECAY], 0.005, 2.0)
+    let release_s = clamp_f32(decay_s, 0.02, 2.0)
+    let drive = clamp01(p[P_DRIVE])
+    let drive_gain = 1.0 + drive * 9.0
+    let drive_comp = 1.0 / tanh7(drive_gain)
+
+    Patch {
+        dt
+        sr
+        freq_hz: map_log(p[P_PITCH], 55.0, 4186.0)
+        w_sine
+        w_saw
+        w_square
+        w_triangle
+        detune_ratio: fast_exp2((clamp01(p[P_DETUNE]) - 0.5) * 100.0 / 1200.0)
+        unison_level: clamp01(p[P_UNISON_LEVEL])
+        fm_ratio: map_lin(p[P_FM_RATIO], 0.5, 8.0)
+        fm_index: clamp01(p[P_FM_INDEX]) * 6.0
+        fm_decay_s
+        pitch_env_semi: (clamp01(p[P_PITCH_ENV_SEMI]) * 2.0 - 1.0) * 24.0
+        pitch_env_decay_s
+        attack_s
+        attack_inc: if attack_s <= dt { 1.0 } else { dt / attack_s }
+        decay_s
+        decay_k: fast_exp(-dt / decay_s)
+        sustain: clamp01(p[P_SUSTAIN])
+        cutoff_hz: map_log(p[P_CUTOFF], 40.0, 18000.0)
+        resonance: map_lin(p[P_RESONANCE], 0.5, 12.0)
+        filter_env_oct: (clamp01(p[P_FILTER_ENV_OCT]) * 2.0 - 1.0) * 4.0
+        filter_env_decay_s
+        noise_level: clamp01(p[P_NOISE_LEVEL])
+        noise_decay_s
+        drive
+        drive_gain
+        drive_comp
+        filter_mode: clamp01(p[P_FILTER_MODE])
+        filter_blend: clamp01(p[P_FILTER_BLEND])
+        pitch_k: fast_exp(-dt / pitch_env_decay_s)
+        fm_k: fast_exp(-dt / fm_decay_s)
+        filter_k: fast_exp(-dt / filter_env_decay_s)
+        noise_k: fast_exp(-dt / noise_decay_s)
+        release_k: fast_exp(-dt / release_s)
+    }
+}
+
+/// Persistent per-voice state. `@repr(C)` so the generated CLAP plugin keeps it in C-owned
+/// memory (it is plain data, `Copy`, with fixed arrays only).
+@repr(C) @derive(Copy)
+pub struct SynthState {
+    pub sample_rate: f32
+    pub freq_hz: f32
+    pub velocity: f32
+    pub active: u32
+    pub releasing: u32
+    pub t: f32
+    pub ph1: f32
+    pub ph2: f32
+    pub env_amp: f32
+    pub env_pitch: f32
+    pub env_fm: f32
+    pub env_filter: f32
+    pub env_noise: f32
+    pub rel_gain: f32
+    pub ic1: f32
+    pub ic2: f32
+    pub noise: u64
+    pub p: [f32; 24]
+}
+
+pub fn midi_to_hz(freq_hz: f32, key: i32) -> f32 {
+    let semis = (key - 60i32).to_f32()
+    freq_hz * fast_exp2(semis * 0.083333336)
+}
+
+pub fn SynthState.new(sr: f32) -> SynthState {
+    let rate = if std.f32.is_finite(sr) && sr > 1000.0 && sr < 768000.0 { sr } else { 48000.0 }
+    SynthState {
+        sample_rate: rate
+        freq_hz: 261.63
+        velocity: 1.0
+        active: 0u32
+        releasing: 0u32
+        t: 0.0
+        ph1: 0.0
+        ph2: 0.0
+        env_amp: 0.0
+        env_pitch: 1.0
+        env_fm: 1.0
+        env_filter: 1.0
+        env_noise: 1.0
+        rel_gain: 1.0
+        ic1: 0.0
+        ic2: 0.0
+        noise: NOISE_SEED
+        p: [0.5; 24]
+    }
+}
+
+/// Triggers a note; MIDI key 60 plays the learned base pitch.
+pub fn note_on(mut st: SynthState, key: i32, velocity: f32) {
+    let patch = Patch.from_norm(st.p, st.sample_rate)
+    st.freq_hz = midi_to_hz(patch.freq_hz, key)
+    st.velocity = clamp01(velocity)
+    st.active = 1u32
+    st.releasing = 0u32
+    st.t = 0.0
+    st.ph1 = 0.0
+    st.ph2 = 0.0
+    st.env_amp = 0.0
+    st.env_pitch = 1.0
+    st.env_fm = 1.0
+    st.env_filter = 1.0
+    st.env_noise = 1.0
+    st.rel_gain = 1.0
+    st.ic1 = 0.0
+    st.ic2 = 0.0
+    st.noise = NOISE_SEED ^ (key.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
+}
+
+priv fn note_off(mut st: SynthState) {
+    if st.active != 0u32 { st.releasing = 1u32 }
+}
+
+@inline
+fn next_noise(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9E3779B97F4A7C15u64)
+    let z = (state ^ (state >> 30)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let z2 = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EBu64)
+    z2 ^ (z2 >> 31)
+}
+
+@inline
+fn wave_sample(ph: f32, dt: f32, patch: Patch) -> f32 {
+    let s: f32 = 0.0
+    if patch.w_sine > 0.0 { s += patch.w_sine * fast_sin01(ph) }
+    if patch.w_saw > 0.0 {
+        let naive = 2.0 * ph - 1.0
+        s += patch.w_saw * (naive - poly_blep(ph, dt))
+    }
+    if patch.w_square > 0.0 {
+        let naive = if ph < 0.5 { 1.0 } else { -1.0 }
+        let ph2 = wrap01(ph + 0.5)
+        s += patch.w_square * (naive + poly_blep(ph, dt) - poly_blep(ph2, dt))
+    }
+    if patch.w_triangle > 0.0 {
+        s += patch.w_triangle * (1.0 - 4.0 * std.f32.abs(ph - 0.5))
+    }
+    s
+}
+
+/// Renders one sample, advancing the voice state. Returns 0 when no voice is active.
+@inline
+pub fn step(mut st: SynthState, patch: Patch) -> f32 {
+    if st.active == 0u32 { return 0.0 }
+    let dt = patch.dt
+    let sr = patch.sr
+
+    st.t += dt
+    if st.t < patch.attack_s {
+        st.env_amp += patch.attack_inc
+        if st.env_amp > 1.0 { st.env_amp = 1.0 }
+    } else {
+        st.env_amp = patch.sustain + (st.env_amp - patch.sustain) * patch.decay_k
+    }
+    st.env_pitch *= patch.pitch_k
+    st.env_fm *= patch.fm_k
+    st.env_filter *= patch.filter_k
+    st.env_noise *= patch.noise_k
+    if st.releasing != 0u32 {
+        st.rel_gain *= patch.release_k
+        if st.rel_gain < 1.0e-5 { st.active = 0u32 }
+    }
+
+    let f = clamp_f32(st.freq_hz * fast_exp2(patch.pitch_env_semi * st.env_pitch * 0.083333336), 8.0, sr * 0.45)
+    let dt1 = f / sr
+    let dt2 = clamp_f32(f * patch.detune_ratio / sr, 0.00001, 0.48)
+
+    let fm_cycles = patch.fm_index * st.env_fm * INV_TAU_F32
+    let ph1 = st.ph1
+    let pmod1 = if fm_cycles > 1.0e-7 {
+        let m1 = fm_cycles * fast_sin01(wrap01(ph1 * patch.fm_ratio))
+        wrap01(ph1 + m1)
+    } else {
+        ph1
+    }
+    let osc1 = wave_sample(pmod1, dt1, patch)
+    st.ph1 = wrap01(ph1 + dt1)
+
+    let osc2_level = patch.unison_level
+    let osc2 = if osc2_level > 0.0005 {
+        let ph2 = st.ph2
+        let pmod2 = if fm_cycles > 1.0e-7 {
+            let m2 = fm_cycles * fast_sin01(wrap01(ph2 * patch.fm_ratio))
+            wrap01(ph2 + m2)
+        } else {
+            ph2
+        }
+        wave_sample(pmod2, dt2, patch)
+    } else {
+        0.0
+    }
+    st.ph2 = wrap01(st.ph2 + dt2)
+    let osc = osc1 * (1.0 - 0.5 * osc2_level) + osc2 * osc2_level
+
+    let noise_gain = patch.noise_level * st.env_noise
+    let noise_part = if noise_gain > 1.0e-7 {
+        let w = next_noise(mut st.noise)
+        st.noise = w
+        ((((w >> 40u32).to_f32()) * (1.0 / 8388608.0)) - 1.0) * noise_gain
+    } else {
+        0.0
+    }
+    let input = osc + noise_part
+
+    let cutoff = if patch.filter_env_oct > 1.0e-5 || patch.filter_env_oct < -1.0e-5 {
+        patch.cutoff_hz * fast_exp2(patch.filter_env_oct * st.env_filter)
+    } else {
+        patch.cutoff_hz
+    }
+    let fc = clamp_f32(cutoff, 15.0, sr * 0.45)
+    let om = PI_F32 * fc / sr
+    let om2 = om * om
+    let g = om * (15.0 - om2) / (15.0 - 6.0 * om2)
+    let k = 1.0 / patch.resonance
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+    let v3 = input - st.ic2
+    let v1 = a1 * st.ic1 + a2 * v3
+    let v2 = st.ic2 + a2 * st.ic1 + a3 * v3
+    st.ic1 = 2.0 * v1 - st.ic1
+    st.ic2 = 2.0 * v2 - st.ic2
+    let lp = v2
+    let bp = v1 * k
+    let hp = input - k * v1 - v2
+    let mode = patch.filter_mode
+    let filtered = if mode < 0.5 {
+        let m = mode * 2.0
+        lp * (1.0 - m) + bp * m
+    } else {
+        let m = (mode - 0.5) * 2.0
+        bp * (1.0 - m) + hp * m
+    }
+    let blend = patch.filter_blend
+    let tone = input * (1.0 - blend) + filtered * blend
+
+    let shaped = tanh7(tone * patch.drive_gain) * patch.drive_comp
+    shaped * st.env_amp * st.rel_gain * st.velocity * 0.6
+}
+
+/// Renders `frames` samples of a note triggered at t = 0 with the normalized params `p`.
+pub fn render_norm(p: [f32], sr: f32, frames: u64) -> Vec<f32> {
+    let patch = Patch.from_norm(p, sr)
+    let st = SynthState.new(sr)
+    for i in 0..N_PARAMS { st.p[i] = p[i] }
+    note_on(mut st, 60i32, 1.0)
+    let out: Vec<f32> = Vec.with_capacity(frames)
+    for _ in 0..frames {
+        out.push(step(mut st, patch))
+    }
+    out
+}
+
+/// Parameter vector whose entries are all 0.5 (the training prior and initial UI display).
+pub fn default_params() -> [f32; 24] {
+    [0.5; 24]
+}

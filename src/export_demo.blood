@@ -1,0 +1,24 @@
+/// Dev helper: export a demo plugin built from hand-picked parameters to /tmp/soundmatch-demo.
+/// Run with `blood run soundmatch.export_demo.main`.
+namespace soundmatch.export_demo
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let synth_src = soundmatch.paths.resolve_synth_src() ?? "src/synth.blood"
+        let clap_inc = soundmatch.paths.resolve_clap_include() ?? "vendor/clap/include"
+        let blood_bin = soundmatch.paths.resolve_blood_bin()
+        let params = soundmatch.synth.default_params()
+        params[soundmatch.synth.P_SINE] = 0.0
+        params[soundmatch.synth.P_SAW] = 1.0
+        params[soundmatch.synth.P_SQUARE] = 0.0
+        params[soundmatch.synth.P_TRIANGLE] = 0.0
+        params[soundmatch.synth.P_FM_INDEX] = 0.2
+        params[soundmatch.synth.P_DECAY] = 0.45
+        params[soundmatch.synth.P_SUSTAIN] = 0.3
+        params[soundmatch.synth.P_CUTOFF] = 0.55
+        let res = soundmatch.codegen.export_plugin("/tmp/soundmatch-demo", "Demo Bell.wav", params, synth_src, clap_inc, blood_bin)
+        let msg = "ok=${res.ok}\nbundle=${res.bundle}\nlog=${res.log}\n"
+        try { std.sys.Stdio.write_out(msg)? } catch { std.sys.IoError { .. } => return 1u8 }
+        if res.ok { 0u8 } else { 1u8 }
+    }
+}

@@ -1,0 +1,246 @@
+/// Reinforcement-learning policy search for the SoundMatch instrument.
+///
+/// The policy is a diagonal Gaussian over the 22 normalized synth parameters. Each episode
+/// renders a candidate instrument and scores it with the spectral/envelope reward in
+/// `features.blood`; every iteration refits the distribution to the elite episodes
+/// (cross-entropy method), so the policy converges on parameters that reproduce the target.
+namespace soundmatch.optimizer
+
+@derive(Copy)
+pub struct Config {
+    pub population: u64 = 48u64
+    pub elites: u64 = 8u64
+    pub iterations: u64 = 120u64
+    pub seed: u64 = 0x5EED1E55_0000_0001u64
+    pub init_sigma: f32 = 0.28
+    pub min_sigma: f32 = 0.02
+    pub smoothing: f32 = 0.75
+    pub extra_sigma: f32 = 0.01
+}
+
+@derive(Copy)
+pub struct Rng {
+    pub state: u64
+}
+
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    r.state = r.state.wrapping_add(0x9E3779B97F4A7C15u64)
+    let z = (r.state ^ (r.state >> 30u32)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let z2 = (z ^ (z >> 27u32)).wrapping_mul(0x94D049BB133111EBu64)
+    z2 ^ (z2 >> 31u32)
+}
+
+/// Uniform in [0, 1).
+pub fn Rng.next_f32(mut r: Rng) -> f32 {
+    let w = r.next_u64()
+    ((w >> 40u32).to_f32()) * (1.0 / 16777216.0)
+}
+
+/// Standard normal via Box-Muller.
+pub fn Rng.gaussian(mut r: Rng) -> f32 {
+    let u1 = r.next_f32()
+    let u2 = r.next_f32()
+    let a = if u1 < 1.0e-7 { 1.0e-7 } else { u1 }
+    std.f32.sqrt(-2.0 * std.f32.ln(a)) * std.f32.cos(6.28318531 * u2)
+}
+
+@derive(Copy)
+pub struct Trainer {
+    pub mean: [f32; 24]
+    pub sigma: [f32; 24]
+    pub rng: Rng
+    pub iteration: u64
+    pub best_reward: f32
+    pub best_params: [f32; 24]
+    pub mean_reward: f32
+    pub done: bool
+}
+
+@derive(Copy)
+pub struct StepResult {
+    pub iteration: u64
+    pub best_reward: f32
+    pub best_params: [f32; 24]
+    pub mean_reward: f32
+    pub improved: bool
+}
+
+fn clamp01(x: f32) -> f32 {
+    if !(x > 0.0) { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+/// A neutral, playable starting patch (rather than mid-range noise) for the policy prior.
+pub fn prior_params() -> [f32; 24] {
+    let p: [f32; 24] = [0.5; 24]
+    p[soundmatch.synth.P_SINE] = 0.35
+    p[soundmatch.synth.P_SAW] = 0.60
+    p[soundmatch.synth.P_SQUARE] = 0.20
+    p[soundmatch.synth.P_TRIANGLE] = 0.25
+    p[soundmatch.synth.P_DETUNE] = 0.50
+    p[soundmatch.synth.P_UNISON_LEVEL] = 0.15
+    p[soundmatch.synth.P_FM_RATIO] = 0.20
+    p[soundmatch.synth.P_FM_INDEX] = 0.05
+    p[soundmatch.synth.P_FM_DECAY] = 0.40
+    p[soundmatch.synth.P_PITCH_ENV_SEMI] = 0.50
+    p[soundmatch.synth.P_PITCH_ENV_DECAY] = 0.30
+    p[soundmatch.synth.P_ATTACK] = 0.12
+    p[soundmatch.synth.P_DECAY] = 0.50
+    p[soundmatch.synth.P_SUSTAIN] = 0.22
+    p[soundmatch.synth.P_CUTOFF] = 0.58
+    p[soundmatch.synth.P_RESONANCE] = 0.30
+    p[soundmatch.synth.P_FILTER_ENV_OCT] = 0.58
+    p[soundmatch.synth.P_FILTER_ENV_DECAY] = 0.45
+    p[soundmatch.synth.P_NOISE_LEVEL] = 0.30
+    p[soundmatch.synth.P_NOISE_DECAY] = 0.20
+    p[soundmatch.synth.P_DRIVE] = 0.08
+    p[soundmatch.synth.P_FILTER_MODE] = 0.15
+    p[soundmatch.synth.P_FILTER_BLEND] = 0.90
+    p
+}
+
+/// Coarse log-frequency sweep of the pitch parameter with [[prior_params]], returning the
+/// normalized pitch whose rendered instrument scores best against `target`.
+pub fn grid_pitch(target: soundmatch.features.Features, sr: f32, frames: u64) -> f32 {
+    if target.m0.is_empty() || frames == 0u64 { return 0.5 }
+    let base = prior_params()
+    let best_p: f32 = 0.5
+    let best_r: f32 = -1.0
+    let steps = 24u64
+    for mode_i in 0..2u64 {
+        base[soundmatch.synth.P_FILTER_MODE] = if mode_i == 0u64 { 0.0 } else { 0.5 }
+        for i in 0..(steps + 1u64) {
+            let cand_p = 0.04 + (i.to_f32() / steps.to_f32()) * 0.92
+            base[soundmatch.synth.P_PITCH] = cand_p
+            let audio = soundmatch.synth.render_norm(base, sr, frames)
+            let loss = soundmatch.features.candidate_loss(target, audio.view_of(), sr)
+            let rew = soundmatch.features.reward_from_loss(loss)
+            if rew > best_r { best_r = rew; best_p = cand_p }
+        }
+    }
+    best_p
+}
+
+pub fn Trainer.new(pitch_hint: f32, seed: u64, init_sigma: f32) -> Trainer {
+    let mean: [f32; 24] = prior_params()
+    if std.f32.is_finite(pitch_hint) && pitch_hint >= 0.0 && pitch_hint <= 1.0 {
+        mean[soundmatch.synth.P_PITCH] = pitch_hint
+    }
+    let sigma: [f32; 24] = [0.5; 24]
+    let sig = if init_sigma > 0.0 && init_sigma <= 1.0 { init_sigma } else { 0.28 }
+    for k in 0..soundmatch.synth.N_PARAMS { sigma[k] = sig }
+    Trainer {
+        mean
+        sigma
+        rng: Rng { state: seed }
+        iteration: 0u64
+        best_reward: 0.0
+        best_params: mean
+        mean_reward: 0.0
+        done: false
+    }
+}
+
+/// One policy-search iteration: sample `population` parameter vectors, render and score each,
+/// then refit the Gaussian toward the `elites` best episodes.
+pub fn Trainer.step(
+    mut tr: Trainer,
+    target: soundmatch.features.Features,
+    cfg: Config,
+    sr: f32,
+    frames: u64,
+) -> StepResult {
+    let d = soundmatch.synth.N_PARAMS
+    let pop = std.num.max(cfg.population, 4u64)
+    let elites = std.num.clamp(cfg.elites, 1u64, pop)
+    let samples: Vec<[f32; 24]> = Vec.with_capacity(pop)
+    let rewards: Vec<f32> = Vec.with_capacity(pop)
+    let best_r: f32 = -1.0
+    let best_p = tr.best_params
+    let total_r: f32 = 0.0
+
+    for _ in 0..pop {
+        let c: [f32; 24] = [0.5; 24]
+        for k in 0..d {
+            c[k] = clamp01(tr.mean[k] + tr.sigma[k] * tr.rng.gaussian())
+        }
+        let audio = soundmatch.synth.render_norm(c, sr, frames)
+        let loss = soundmatch.features.candidate_loss(target, audio.view_of(), sr)
+        let rew = soundmatch.features.reward_from_loss(loss)
+        samples.push(c)
+        rewards.push(rew)
+        total_r += rew
+        if rew > best_r {
+            best_r = rew
+            best_p = c
+        }
+    }
+
+    // Sort episode indices by reward, best first (selection sort; population is small).
+    let order: Vec<u64> = Vec.with_capacity(pop)
+    for i in 0..pop { order.push(i) }
+    for i in 0..pop {
+        let best_j = i
+        for j in (i + 1u64)..pop {
+            if rewards[order[j]] > rewards[order[best_j]] { best_j = j }
+        }
+        if best_j != i {
+            let tmp = order[i]
+            order[i] = order[best_j]
+            order[best_j] = tmp
+        }
+    }
+
+    let new_mean: [f32; 24] = [0.5; 24]
+    let new_sigma: [f32; 24] = [0.5; 24]
+    let inv_e = 1.0 / elites.to_f32()
+    for k in 0..d {
+        let m: f32 = 0.0
+        for e in 0..elites { m += samples[order[e]][k] }
+        m *= inv_e
+        let variance: f32 = 0.0
+        for e in 0..elites {
+            let diff = samples[order[e]][k] - m
+            variance += diff * diff
+        }
+        new_mean[k] = m
+        new_sigma[k] = std.f32.sqrt(variance * inv_e)
+    }
+
+    let smooth = clamp01(cfg.smoothing)
+    for k in 0..d {
+        tr.mean[k] = clamp01(smooth * new_mean[k] + (1.0 - smooth) * tr.mean[k])
+        let sig = smooth * new_sigma[k] + (1.0 - smooth) * tr.sigma[k] + cfg.extra_sigma
+        tr.sigma[k] = if sig < cfg.min_sigma { cfg.min_sigma } else { sig }
+    }
+    tr.iteration += 1u64
+    tr.mean_reward = total_r / pop.to_f32()
+    let improved = best_r > tr.best_reward
+    if improved {
+        tr.best_reward = best_r
+        tr.best_params = best_p
+    }
+    if cfg.iterations > 0u64 && tr.iteration >= cfg.iterations { tr.done = true }
+    StepResult { iteration: tr.iteration, best_reward: tr.best_reward, best_params: tr.best_params, mean_reward: tr.mean_reward, improved }
+}
+
+/// Scores `params` directly against the target features (used for the "current" readout).
+pub fn score_params(target: soundmatch.features.Features, params: [f32; 24], sr: f32, frames: u64) -> f32 {
+    let audio = soundmatch.synth.render_norm(params, sr, frames)
+    let loss = soundmatch.features.candidate_loss(target, audio.view_of(), sr)
+    soundmatch.features.reward_from_loss(loss)
+}
+
+/// Runs the whole search synchronously; used by tests and headless callers.
+priv fn train_all(
+    target: soundmatch.features.Features,
+    pitch_hint: f32,
+    cfg: Config,
+    sr: f32,
+    frames: u64,
+) -> Trainer {
+    let tr = Trainer.new(pitch_hint, cfg.seed, cfg.init_sigma)
+    while !tr.done {
+        let _ = tr.step(target, cfg, sr, frames)
+    }
+    tr
+}

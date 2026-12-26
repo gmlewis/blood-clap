@@ -3,7 +3,12 @@
 Package {
     name: "soundmatch"
     version: "0.1.0"
+    src: "src"
     entry: "soundmatch.main"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
-    deps: []
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+    ]
 }

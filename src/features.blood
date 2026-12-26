@@ -1,0 +1,301 @@
+/// Spectral + envelope features and reward used to compare a rendered candidate with the target.
+///
+/// For each of three STFT window sizes (512, 2048, 4096) we keep:
+///   - window-normalized linear magnitude spectra per frame (for a spectral-convergence loss,
+///     which strongly penalizes missing or extra harmonics), and
+///   - log-frequency band energies (for a smooth perceptual-envelope distance).
+/// Plus a log-RMS envelope distance in ~10 ms frames.
+namespace soundmatch.features
+
+const PI2: f32 = 6.28318531
+const EPS_ENERGY: f32 = 1.0e-3
+const EPS_RMS: f32 = 1.0e-4
+
+// Three analysis windows: transient/noise shape (512), harmonic detail (2048), pitch (4096).
+const S0: u64 = 512u64
+const H0: u64 = 256u64
+const K0: u64 = 24u64
+const BINS0: u64 = 257u64
+const S1: u64 = 2048u64
+const H1: u64 = 1024u64
+const K1: u64 = 36u64
+const BINS1: u64 = 1025u64
+const S2: u64 = 4096u64
+const H2: u64 = 2048u64
+const K2: u64 = 48u64
+const BINS2: u64 = 2049u64
+
+// Loss weights: spectral convergence per scale, band envelope per scale, RMS envelope.
+pub const W_SC0: f32 = 0.25
+pub const W_SC1: f32 = 0.35
+pub const W_SC2: f32 = 0.40
+pub const W_B0: f32 = 0.10
+pub const W_B1: f32 = 0.12
+pub const W_B2: f32 = 0.12
+pub const W_ENV: f32 = 0.35
+
+/// Per-scale linear magnitude spectra (`m*`), log band energies (`b*`), and log-RMS envelope.
+pub struct Features {
+    pub m0: Vec<f32>
+    pub m1: Vec<f32>
+    pub m2: Vec<f32>
+    pub b0: Vec<f32>
+    pub b1: Vec<f32>
+    pub b2: Vec<f32>
+    pub env: Vec<f32>
+}
+
+pub fn empty_features() -> Features {
+    Features { m0: [], m1: [], m2: [], b0: [], b1: [], b2: [], env: [] }
+}
+
+/// In-place radix-2 complex FFT. `re`/`im` lengths must be equal powers of two.
+pub fn fft_inplace(mut re: Vec<f32>, mut im: Vec<f32>) {
+    let n = re.len()
+    if n < 2u64 || im.len() != n || (n & (n - 1u64)) != 0u64 { return }
+    let j: u64 = 0u64
+    for i in 1..n {
+        let bit = n >> 1u64
+        while (j & bit) != 0u64 {
+            j ^= bit
+            bit >>= 1u64
+        }
+        j ^= bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let len = 2u64
+    while len <= n {
+        let half = len >> 1u64
+        let ang = -PI2 / len.to_f32()
+        let wlen_re = std.f32.cos(ang)
+        let wlen_im = std.f32.sin(ang)
+        let start = 0u64
+        while start < n {
+            let w_re: f32 = 1.0
+            let w_im: f32 = 0.0
+            for k in 0..half {
+                let a = start + k
+                let b = a + half
+                let xr = re[b]
+                let xi = im[b]
+                let vr = xr * w_re - xi * w_im
+                let vi = xr * w_im + xi * w_re
+                let ur = re[a]
+                let ui = im[a]
+                re[a] = ur + vr
+                im[a] = ui + vi
+                re[b] = ur - vr
+                im[b] = ui - vi
+                let nwr = w_re * wlen_re - w_im * wlen_im
+                w_im = w_re * wlen_im + w_im * wlen_re
+                w_re = nwr
+            }
+            start += len
+        }
+        len <<= 1u64
+    }
+}
+
+pub fn hann_window(size: u64) -> Vec<f32> {
+    let w = Vec.with_capacity(size)
+    let denom = if size > 1u64 { (size - 1u64).to_f32() } else { 1.0 }
+    for i in 0..size {
+        w.push(0.5 - 0.5 * std.f32.cos(PI2 * i.to_f32() / denom))
+    }
+    w
+}
+
+/// Returns the rendered audio scaled so its absolute peak is 1.0 (all zeros stay zero).
+pub fn normalize_peak(samples: [f32]) -> Vec<f32> {
+    let n = samples.len()
+    let out = Vec.with_capacity(n)
+    let peak: f32 = 0.0
+    for i in 0..n {
+        let a = std.f32.abs(samples[i])
+        if a > peak { peak = a }
+    }
+    let inv = if peak > 1.0e-6 { 1.0 / peak } else { 0.0 }
+    for i in 0..n { out.push(samples[i] * inv) }
+    out
+}
+
+/// Appends `frames * bins` normalized magnitudes to `mags` and `frames * bands` log band
+/// energies to `bands_out`. A unit-amplitude sine has magnitude 1 in its main bin.
+pub fn analyze_scale(
+    samples: [f32],
+    size: u64,
+    hop: u64,
+    bands: u64,
+    window: [f32],
+    sr: f32,
+    mut mags: Vec<f32>,
+    mut bands_out: Vec<f32>,
+) {
+    let n = samples.len()
+    if n == 0u64 || size < 4u64 || bands == 0u64 { return }
+    let frames = (n + hop - 1u64) / hop
+    let bins = size / 2u64 + 1u64
+    let rate = if sr > 1000.0 { sr } else { 48000.0 }
+
+    let wsum: f32 = 0.0
+    for i in 0..size { wsum += window[i] }
+    let inv_w = if wsum > 0.0 { 2.0 / wsum } else { 0.0 }
+
+    let fmin = 40.0f32
+    let nyq = rate * 0.49f32
+    let fmax = if nyq < 16000.0f32 { nyq } else { 16000.0f32 }
+    let ratio_log = std.f32.log2(fmax / fmin)
+    let edges: Vec<u64> = Vec.with_capacity(bands + 1u64)
+    for k in 0..(bands + 1u64) {
+        let f = fmin * std.f32.exp2((k.to_f32() / bands.to_f32()) * ratio_log)
+        let b = (f * size.to_f32() / rate).to_u64()
+        edges.push(if b >= bins { bins - 1u64 } else { b })
+    }
+
+    let re: Vec<f32> = Vec.filled(size, 0.0)
+    let im: Vec<f32> = Vec.filled(size, 0.0)
+    for fi in 0..frames {
+        let start = fi * hop
+        for k in 0..size {
+            let idx = start + k
+            re[k] = if idx < n { samples[idx] * window[k] } else { 0.0 }
+            im[k] = 0.0
+        }
+        fft_inplace(mut re, mut im)
+        let base = mags.len()
+        for b in 0..bins {
+            let rr = re[b]
+            let ii = im[b]
+            mags.push(std.f32.sqrt(rr * rr + ii * ii) * inv_w)
+        }
+        for k in 0..bands {
+            let a = edges[k]
+            let b = {
+                let next = edges[k + 1u64]
+                if next <= a { a + 1u64 } else if next > bins { bins } else { next }
+            }
+            let energy: f32 = 0.0
+            for bi in a..b {
+                let m = mags[base + bi]
+                energy += m * m
+            }
+            bands_out.push(std.f32.ln(EPS_ENERGY + energy))
+        }
+    }
+}
+
+/// Appends one log-RMS value per ~10 ms frame.
+pub fn rms_log_frames(samples: [f32], sr: f32, mut out: Vec<f32>) {
+    let n = samples.len()
+    if n == 0u64 { return }
+    let rate = if sr > 1000.0 { sr } else { 48000.0 }
+    let frame = std.num.max((rate * 0.01).to_u64(), 1u64)
+    let frames = (n + frame - 1u64) / frame
+    for fi in 0..frames {
+        let start = fi * frame
+        let end = std.num.min(start + frame, n)
+        let sum: f32 = 0.0
+        for i in start..end {
+            let v = samples[i]
+            sum += v * v
+        }
+        let count = (end - start).to_f32()
+        let rms = if count > 0.0 { std.f32.sqrt(sum / count) } else { 0.0 }
+        out.push(std.f32.ln(EPS_RMS + rms))
+    }
+}
+
+pub fn extract_features(samples: [f32], sr: f32) -> Features {
+    let m0: Vec<f32> = Vec.with_capacity(49152u64)
+    let m1: Vec<f32> = Vec.with_capacity(49152u64)
+    let m2: Vec<f32> = Vec.with_capacity(49152u64)
+    let b0: Vec<f32> = Vec.with_capacity(4096u64)
+    let b1: Vec<f32> = Vec.with_capacity(2048u64)
+    let b2: Vec<f32> = Vec.with_capacity(2048u64)
+    let env: Vec<f32> = Vec.with_capacity(256u64)
+    let w0 = hann_window(S0)
+    analyze_scale(samples, S0, H0, K0, w0.view_of(), sr, mut m0, mut b0)
+    let w1 = hann_window(S1)
+    analyze_scale(samples, S1, H1, K1, w1.view_of(), sr, mut m1, mut b1)
+    let w2 = hann_window(S2)
+    analyze_scale(samples, S2, H2, K2, w2.view_of(), sr, mut m2, mut b2)
+    rms_log_frames(samples, sr, mut env)
+    Features { m0, m1, m2, b0, b1, b2, env }
+}
+
+pub fn mean_abs_diff(a: [f32], b: [f32]) -> f32 {
+    let n = std.num.min(a.len(), b.len())
+    if n == 0u64 { return 0.0 }
+    let sum: f32 = 0.0
+    for i in 0..n { sum += std.f32.abs(a[i] - b[i]) }
+    sum / n.to_f32()
+}
+
+/// Mean per-frame spectral convergence `||ref - cand|| / ||ref||` over flattened frames.
+pub fn spectral_convergence(refm: [f32], candm: [f32], bins: u64) -> f32 {
+    if bins == 0u64 { return 0.0 }
+    let frames = std.num.min(refm.len(), candm.len()) / bins
+    if frames == 0u64 { return 0.0 }
+    let sum: f32 = 0.0
+    for fi in 0..frames {
+        let base = fi * bins
+        let diff2: f32 = 0.0
+        let ref2: f32 = 0.0
+        for b in 0..bins {
+            let a = refm[base + b]
+            let d = a - candm[base + b]
+            diff2 += d * d
+            ref2 += a * a
+        }
+        sum += std.f32.sqrt(diff2) / (std.f32.sqrt(ref2) + 1.0e-6)
+    }
+    sum / frames.to_f32()
+}
+
+/// Weighted multi-resolution spectral + envelope distance. 0.0 means identical features.
+pub fn loss_between(target: Features, cand: Features) -> f32 {
+    if target.m0.is_empty() || cand.m0.is_empty() { return 0.0 }
+    let sc0 = spectral_convergence(target.m0.view_of(), cand.m0.view_of(), BINS0)
+    let sc1 = spectral_convergence(target.m1.view_of(), cand.m1.view_of(), BINS1)
+    let sc2 = spectral_convergence(target.m2.view_of(), cand.m2.view_of(), BINS2)
+    let b0 = mean_abs_diff(target.b0.view_of(), cand.b0.view_of())
+    let b1 = mean_abs_diff(target.b1.view_of(), cand.b1.view_of())
+    let b2 = mean_abs_diff(target.b2.view_of(), cand.b2.view_of())
+    let le = mean_abs_diff(target.env.view_of(), cand.env.view_of())
+    W_SC0 * sc0 + W_SC1 * sc1 + W_SC2 * sc2 + W_B0 * b0 + W_B1 * b1 + W_B2 * b2 + W_ENV * le
+}
+
+/// Feature distance between the target and a rendered candidate (peak-normalized first).
+pub fn candidate_loss(target: Features, cand_samples: [f32], sr: f32) -> f32 {
+    let normalized = normalize_peak(cand_samples)
+    let cf = extract_features(normalized.view_of(), sr)
+    loss_between(target, cf)
+}
+
+/// Detailed distances: `(weighted_total, sc512, sc2048, sc4096, band512, band2048, band4096, env)`.
+pub fn candidate_breakdown(target: Features, cand_samples: [f32], sr: f32) -> (f32, f32, f32, f32, f32, f32, f32, f32) {
+    let normalized = normalize_peak(cand_samples)
+    let cf = extract_features(normalized.view_of(), sr)
+    let sc0 = spectral_convergence(target.m0.view_of(), cf.m0.view_of(), BINS0)
+    let sc1 = spectral_convergence(target.m1.view_of(), cf.m1.view_of(), BINS1)
+    let sc2 = spectral_convergence(target.m2.view_of(), cf.m2.view_of(), BINS2)
+    let b0 = mean_abs_diff(target.b0.view_of(), cf.b0.view_of())
+    let b1 = mean_abs_diff(target.b1.view_of(), cf.b1.view_of())
+    let b2 = mean_abs_diff(target.b2.view_of(), cf.b2.view_of())
+    let le = mean_abs_diff(target.env.view_of(), cf.env.view_of())
+    let total = W_SC0 * sc0 + W_SC1 * sc1 + W_SC2 * sc2 + W_B0 * b0 + W_B1 * b1 + W_B2 * b2 + W_ENV * le
+    (total, sc0, sc1, sc2, b0, b1, b2, le)
+}
+
+/// Reward in (0, 1]: 1.0 for a perfect match, falling smoothly with loss.
+pub fn reward_from_loss(loss: f32) -> f32 {
+    if !std.f32.is_finite(loss) || loss < 0.0 { return 0.0 }
+    1.0 / (1.0 + loss)
+}

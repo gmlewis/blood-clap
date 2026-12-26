@@ -1,0 +1,61 @@
+namespace soundmatch.pipeline
+
+test "load_target decodes the bell fixture and extracts features" {
+    provide { std.sys.Host } {
+        let t = soundmatch.io.load_target("testdata/bell.wav")?
+        assert t.name == "bell.wav"
+        assert t.sample_rate == 44100.0f32
+        assert t.samples.len() > 30000u64
+        let peak: f32 = 0.0
+        for v in t.samples {
+            if std.f32.abs(v) > peak { peak = std.f32.abs(v) }
+        }
+        assert std.f32.abs(peak - 1.0) < 0.001
+        let f = soundmatch.features.extract_features(t.samples.view_of(), t.sample_rate)
+        assert f.m2.len() > 0u64 && f.b2.len() > 0u64
+    }
+}
+
+test "train, export, and build a CLAP plugin end to end" {
+    provide { std.sys.Host } {
+        let sr = 48000.0f32
+        let frames = 12000u64
+        let truth = soundmatch.optimizer.prior_params()
+        truth[soundmatch.synth.P_PITCH] = 0.45f32
+        truth[soundmatch.synth.P_SAW] = 1.0f32
+        truth[soundmatch.synth.P_SINE] = 0.0f32
+        truth[soundmatch.synth.P_SQUARE] = 0.0f32
+        truth[soundmatch.synth.P_TRIANGLE] = 0.0f32
+        truth[soundmatch.synth.P_FM_INDEX] = 0.0f32
+        truth[soundmatch.synth.P_UNISON_LEVEL] = 0.0f32
+        truth[soundmatch.synth.P_NOISE_LEVEL] = 0.3f32
+        let raw = soundmatch.synth.render_norm(truth, sr, frames)
+        let norm = soundmatch.features.normalize_peak(raw.view_of())
+        let target = soundmatch.features.extract_features(norm.view_of(), sr)
+        let cfg = soundmatch.optimizer.Config {
+            population: 12u64
+            elites: 3u64
+            iterations: 8u64
+            seed: 99u64
+            init_sigma: 0.25f32
+            min_sigma: 0.02f32
+            smoothing: 0.75f32
+            extra_sigma: 0.01f32
+        }
+        let tr = soundmatch.optimizer.Trainer.new(0.45f32, cfg.seed, cfg.init_sigma)
+        while !tr.done { let _ = tr.step(target, cfg, sr, frames) }
+        assert tr.iteration == 8u64
+        assert tr.best_reward > 0.4f32
+        let td = std.r#test.TempDir.with_prefix("soundmatch_pipeline")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let out_root = td.join("out")?
+        let synth_src = soundmatch.paths.resolve_synth_src() ?? "src/synth.blood"
+        let clap_inc = soundmatch.paths.resolve_clap_include() ?? "vendor/clap/include"
+        let blood_bin = soundmatch.paths.resolve_blood_bin()
+        let res = soundmatch.codegen.export_plugin(out_root, "Pipeline Test.wav", tr.best_params, synth_src, clap_inc, blood_bin)
+        if !res.ok { dbg(res.log.clone()) }
+        assert res.ok
+        let exists = try { std.sys.Fs.exists(res.bundle)? } catch { std.sys.IoError { .. } => false }
+        assert exists
+    }
+}

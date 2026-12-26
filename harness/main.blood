@@ -1,0 +1,916 @@
+/// CLAP Harness: standalone Blood desktop host for any CLAP 1.x plugin. Scans CLAP folders for
+/// `.clap` bundles, opens one in-process through the native host engine (`host_engine.c`),
+/// renders a knob for every parameter the plugin declares (`clap.params`), plays notes from an
+/// on-screen/computer keyboard, and streams audio to CoreAudio's AudioQueue at 48 kHz.
+namespace clap_harness
+
+/// Native engine ABI (harness/host_engine.c). Slices cross as (pointer, length).
+extern service Hx {
+    fn hx_load(path: [u8], mut err: [u8]) -> i32 = "hx_load"
+    fn hx_plugin_name(index: i32, mut out: [u8]) -> i32 = "hx_plugin_name"
+    fn hx_plugin_id(index: i32, mut out: [u8]) -> i32 = "hx_plugin_id"
+    fn hx_plugin_vendor(index: i32, mut out: [u8]) -> i32 = "hx_plugin_vendor"
+    fn hx_plugin_version(index: i32, mut out: [u8]) -> i32 = "hx_plugin_version"
+    fn hx_plugin_description(index: i32, mut out: [u8]) -> i32 = "hx_plugin_description"
+    fn hx_open(index: i32, sample_rate: f64, mut err: [u8]) -> i32 = "hx_open"
+    fn hx_close() = "hx_close"
+    fn hx_is_open() -> i32 = "hx_is_open"
+    fn hx_audio_running() -> i32 = "hx_audio_running"
+    fn hx_audio_start() -> i32 = "hx_audio_start"
+    fn hx_audio_stop() = "hx_audio_stop"
+    fn hx_audio_input_count() -> i32 = "hx_audio_input_count"
+    fn hx_audio_output_count() -> i32 = "hx_audio_output_count"
+    fn hx_output_channels() -> i32 = "hx_output_channels"
+    fn hx_has_note_input() -> i32 = "hx_has_note_input"
+    fn hx_note_uses_midi() -> i32 = "hx_note_uses_midi"
+    fn hx_param_count() -> i32 = "hx_param_count"
+    fn hx_has_state() -> i32 = "hx_has_state"
+    fn hx_latency_samples() -> i32 = "hx_latency_samples"
+    fn hx_tail_samples() -> i32 = "hx_tail_samples"
+    fn hx_param_name(index: i32, mut out: [u8]) -> i32 = "hx_param_name"
+    fn hx_param_min(index: i32) -> f64 = "hx_param_min"
+    fn hx_param_max(index: i32) -> f64 = "hx_param_max"
+    fn hx_param_default(index: i32) -> f64 = "hx_param_default"
+    fn hx_param_flags(index: i32) -> u32 = "hx_param_flags"
+    fn hx_param_value(index: i32) -> f64 = "hx_param_value"
+    fn hx_param_text(index: i32, value: f64, mut out: [u8]) -> i32 = "hx_param_text"
+    fn hx_set_param(index: i32, value: f64) = "hx_set_param"
+    fn hx_note_on(key: i32, velocity: f64) = "hx_note_on"
+    fn hx_note_off(key: i32) = "hx_note_off"
+    fn hx_all_notes_off() = "hx_all_notes_off"
+    fn hx_reset_plugin() = "hx_reset_plugin"
+    fn hx_set_volume(gain: f64) = "hx_set_volume"
+    fn hx_set_input_tone(on: i32) = "hx_set_input_tone"
+    fn hx_level() -> f32 = "hx_level"
+    fn hx_process_errors() -> u32 = "hx_process_errors"
+    fn hx_take_params_dirty() -> i32 = "hx_take_params_dirty"
+    fn hx_poll() = "hx_poll"
+    fn hx_save_state(path: [u8], mut err: [u8]) -> i32 = "hx_save_state"
+    fn hx_load_state(path: [u8], mut err: [u8]) -> i32 = "hx_load_state"
+}
+
+const SAMPLE_RATE: f64 = 48000.0
+const WINDOW_W: f32 = 1180.0
+const WINDOW_H: f32 = 840.0
+const KNOB_COLS: u64 = 6u64
+const MAX_SHOWN_PARAMS: u64 = 96u64
+const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+@derive(Copy)
+enum Msg {
+    Rescan
+    OpenDialog
+    SelectBundle(u32)
+    SelectPlugin(u32)
+    ParamChanged(u32, f32)
+    ResetDefaults
+    NoteDown(i32)
+    NoteTimed(i32)
+    AuditionNote
+    AllNotesOff
+    ResetPlugin
+    ToggleHold
+    ToggleAudio
+    Volume(f32)
+    SaveState
+    LoadState
+    Tick
+    Quit
+}
+
+struct ParamView {
+    name: str
+    min: f64
+    max: f64
+    default_value: f64
+    value: f64
+    text: str
+    flags: u32
+}
+
+struct AppState {
+    bundle_paths: Vec<str> = []
+    bundle_labels: Vec<str> = []
+    selected_bundle: i64 = -1i64
+    loaded_path: str = ""
+    plugin_names: Vec<str> = []
+    selected_plugin: i64 = -1i64
+    open: bool = false
+    plugin_name: str = ""
+    plugin_vendor: str = ""
+    plugin_version: str = ""
+    plugin_id: str = ""
+    plugin_desc: str = ""
+    params: Vec<ParamView> = []
+    param_total: u64 = 0u64
+    has_params: bool = false
+    has_audio: bool = false
+    has_input: bool = false
+    has_note: bool = false
+    midi_notes: bool = false
+    has_state: bool = false
+    audio_running: bool = false
+    latency: i32 = 0i32
+    tail: i32 = 0i32
+    hold_notes: bool = false
+    volume: f32 = 0.8f32
+    held_keys: [bool; 128] = [false; 128]
+    level: f32 = 0.0f32
+    tick_scheduled: bool = false
+    status: str = "Scanning for CLAP plugins…"
+}
+
+fn take_text(buf: [u8], n: i32) -> str {
+    if n <= 0 { return "" }
+    let len = n.to_u64()
+    let cap = buf.len()
+    let take = if len < cap { len } else { cap }
+    std.text.from_utf8_slice(buf[0..take]) ?? ""
+}
+
+fn buf_text(buf: [u8]) -> str {
+    let end = buf.len()
+    for i in 0..buf.len() {
+        if buf[i] == 0u8 {
+            end = i
+            break
+        }
+    }
+    if end == 0u64 { return "" }
+    std.text.from_utf8_slice(buf[0..end]) ?? ""
+}
+
+fn clipped(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let cut = s.floor_char_boundary(max_len)
+    let out = s[0..cut].clone()
+    out.push("..")
+    out
+}
+
+fn fmt_pct(x: f32) -> str {
+    std.text.fmt_f32_fixed(x * 100.0f32, 0u64)
+}
+
+fn is_black_key(key: i32) -> bool {
+    let pc = (key % 12i32 + 12i32) % 12i32
+    pc == 1i32 || pc == 3i32 || pc == 6i32 || pc == 8i32 || pc == 10i32
+}
+
+fn note_name(key: i32) -> str {
+    let k = if key < 0i32 { 0i32 } else { key }
+    let pc = (k % 12i32).to_u64()
+    let oct = (k / 12i32) - 1i32
+    "${NOTE_NAMES[pc]}${oct}"
+}
+
+fn base_name(path: str) -> str {
+    let start = 0u64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' { start = i + 1u64 }
+        i += 1u64
+    }
+    path[start..].clone()
+}
+
+fn strip_clap_suffix(name: str) -> str {
+    if name.ends_with(".clap") { name[0..(name.len() - 5u64)].clone() } else { name.clone() }
+}
+
+fn push_unique(mut out: Vec<str>, path: str) {
+    for p in out {
+        if p == path { return }
+    }
+    out.push(path.clone())
+}
+
+fn scan_dir(mut out: Vec<str>, dir: str, depth: u32) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    let sorted = entries
+    for e in sorted {
+        if e.hidden { continue }
+        let name = e.name
+        if name == "." || name == ".." { continue }
+        let p = "$dir/$name"
+        if name.ends_with(".clap") {
+            push_unique(mut out, p)
+        } else if depth > 0u32 && e.kind is .Dir {
+            scan_dir(mut out, p, depth - 1u32)
+        }
+    }
+}
+
+fn scan_plugins(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<str> = []
+    match std.sys.Env.var("CLAP_PATH") {
+        .Some(v) => {
+            if !v.is_empty() {
+                for part in v.split(":") {
+                    if !part.is_empty() { scan_dir(mut found, part, 1u32) }
+                }
+            }
+        }
+        .None => (),
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(home) => {
+            if !home.is_empty() {
+                scan_dir(mut found, "$home/Library/Audio/Plug-Ins/CLAP", 0u32)
+                scan_dir(mut found, "$home/Documents/SoundMatch", 4u32)
+            }
+        }
+        .None => (),
+    }
+    scan_dir(mut found, "/Library/Audio/Plug-Ins/CLAP", 0u32)
+    found.sort()
+    s.bundle_paths.clear()
+    s.bundle_labels.clear()
+    for p in found {
+        let label = strip_clap_suffix(base_name(p))
+        let dup = for existing in s.bundle_labels {
+            if existing == label { break true }
+        } else {
+            false
+        }
+        if !dup {
+            s.bundle_paths.push(p.clone())
+            s.bundle_labels.push(label)
+        }
+    }
+}
+
+fn hx_plugin_name_str(index: i32) -> str needs { Hx } {
+    let buf: Vec<u8> = Vec.filled(256u64, 0u8)
+    let n = Hx.hx_plugin_name(index, mut buf)
+    take_text(buf.view_of(), n)
+}
+fn hx_plugin_id_str(index: i32) -> str needs { Hx } {
+    let buf: Vec<u8> = Vec.filled(256u64, 0u8)
+    let n = Hx.hx_plugin_id(index, mut buf)
+    take_text(buf.view_of(), n)
+}
+fn hx_plugin_vendor_str(index: i32) -> str needs { Hx } {
+    let buf: Vec<u8> = Vec.filled(256u64, 0u8)
+    let n = Hx.hx_plugin_vendor(index, mut buf)
+    take_text(buf.view_of(), n)
+}
+fn hx_plugin_version_str(index: i32) -> str needs { Hx } {
+    let buf: Vec<u8> = Vec.filled(256u64, 0u8)
+    let n = Hx.hx_plugin_version(index, mut buf)
+    take_text(buf.view_of(), n)
+}
+fn hx_plugin_desc_str(index: i32) -> str needs { Hx } {
+    let buf: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let n = Hx.hx_plugin_description(index, mut buf)
+    take_text(buf.view_of(), n)
+}
+
+fn param_text(index: i32, value: f64) -> str needs { Hx } {
+    let buf: Vec<u8> = Vec.filled(256u64, 0u8)
+    let n = Hx.hx_param_text(index, value, mut buf)
+    take_text(buf.view_of(), n)
+}
+
+fn load_params(mut s: AppState) needs { Hx } {
+    s.params.clear()
+    let count = Hx.hx_param_count()
+    s.param_total = if count > 0 { count.to_u64() } else { 0u64 }
+    for i in 0..s.param_total {
+        let namebuf: Vec<u8> = Vec.filled(256u64, 0u8)
+        let nn = Hx.hx_param_name(i.to_i32(), mut namebuf)
+        let lo = Hx.hx_param_min(i.to_i32())
+        let hi = Hx.hx_param_max(i.to_i32())
+        let def = Hx.hx_param_default(i.to_i32())
+        let val = Hx.hx_param_value(i.to_i32())
+        let flags = Hx.hx_param_flags(i.to_i32())
+        let txt = param_text(i.to_i32(), val)
+        let name = take_text(namebuf.view_of(), nn)
+        s.params.push(ParamView {
+            name: if name.is_empty() { "Parameter ${i}" } else { name }
+            min: lo
+            max: hi
+            default_value: def
+            value: val
+            text: txt
+            flags
+        })
+    }
+    s.has_params = s.param_total > 0u64
+}
+
+fn refresh_param_values(mut s: AppState) needs { Hx } {
+    for i in 0..s.params.len() {
+        let val = Hx.hx_param_value(i.to_i32())
+        s.params[i].value = val
+        s.params[i].text = param_text(i.to_i32(), val)
+    }
+}
+
+fn open_plugin(mut s: AppState, index: i64) needs { Hx } {
+    let err: Vec<u8> = Vec.filled(512u64, 0u8)
+    let rc = Hx.hx_open(index.to_i32(), SAMPLE_RATE, mut err)
+    if rc < 0 {
+        s.open = false
+        s.selected_plugin = -1i64
+        s.has_params = false
+        s.has_audio = false
+        s.has_input = false
+        s.has_note = false
+        s.has_state = false
+        s.params.clear()
+        s.param_total = 0u64
+        s.audio_running = false
+        s.status = "Could not open plugin: ${buf_text(err.view_of())}"
+        return
+    }
+    s.selected_plugin = index
+    s.open = true
+    s.plugin_name = hx_plugin_name_str(index.to_i32())
+    s.plugin_id = hx_plugin_id_str(index.to_i32())
+    s.plugin_vendor = hx_plugin_vendor_str(index.to_i32())
+    s.plugin_version = hx_plugin_version_str(index.to_i32())
+    s.plugin_desc = hx_plugin_desc_str(index.to_i32())
+    s.has_note = Hx.hx_has_note_input() > 0
+    s.has_input = Hx.hx_audio_input_count() > 0
+    s.has_audio = Hx.hx_audio_output_count() > 0
+    s.midi_notes = Hx.hx_note_uses_midi() > 0
+    s.has_state = Hx.hx_has_state() > 0
+    s.latency = Hx.hx_latency_samples()
+    s.tail = Hx.hx_tail_samples()
+    s.held_keys = [false; 128]
+    s.level = 0.0f32
+    load_params(mut s)
+    Hx.hx_set_volume(s.volume.to_f64())
+    s.audio_running = Hx.hx_audio_running() > 0
+    let nt = if s.has_note { "notes" } else { "no note input" }
+    let at = if s.has_audio { "audio output" } else { "no audio output" }
+    s.status = "Loaded ${s.plugin_name} — ${s.param_total} parameters, $nt, $at."
+    if rc > 0 {
+        s.status = "Loaded ${s.plugin_name}. Audio device: ${buf_text(err.view_of())}"
+    }
+}
+
+fn open_bundle_path(mut s: AppState, path: str) needs { Hx } {
+    Hx.hx_close()
+    let err: Vec<u8> = Vec.filled(512u64, 0u8)
+    let count = Hx.hx_load(path, mut err)
+    if count <= 0 {
+        s.open = false
+        s.selected_plugin = -1i64
+        s.selected_bundle = -1i64
+        s.loaded_path = ""
+        s.plugin_names.clear()
+        s.params.clear()
+        s.param_total = 0u64
+        s.has_params = false
+        s.has_note = false
+        s.has_audio = false
+        s.audio_running = false
+        s.status = "Could not load ${base_name(path)}: ${buf_text(err.view_of())}"
+        return
+    }
+    s.plugin_names.clear()
+    for i in 0..count.to_u64() {
+        s.plugin_names.push(hx_plugin_name_str(i.to_i32()))
+    }
+    s.loaded_path = path.clone()
+    let known = -1i64
+    for i in 0..s.bundle_paths.len() {
+        if s.bundle_paths[i] == path { known = i.to_i64(); break }
+    }
+    if known < 0i64 {
+        s.bundle_paths.push(path.clone())
+        s.bundle_labels.push(strip_clap_suffix(base_name(path)))
+        s.selected_bundle = s.bundle_paths.len().to_i64() - 1i64
+    } else {
+        s.selected_bundle = known
+    }
+    open_plugin(mut s, 0i64)
+}
+
+fn state_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return "/tmp/clap_harness_state.bin" }
+    let dir = "$home/Documents/SoundMatch"
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    "$dir/clap_harness_state.bin"
+}
+
+fn release_all_held(mut s: AppState) needs { Hx } {
+    Hx.hx_all_notes_off()
+    s.held_keys = [false; 128]
+}
+
+fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Hx, std.sys.Env, std.sys.Fs, ui.desktop.Host } {
+    match move msg {
+        .Rescan => {
+            scan_plugins(mut s)
+            s.status = "Found ${s.bundle_paths.len()} CLAP bundle(s)."
+        }
+        .OpenDialog => {
+            let opts = ui.desktop.OpenFileOptions {
+                title: .Some("Open a CLAP plugin bundle")
+                prompt: .Some("Open")
+                can_choose_files: true
+                can_choose_directories: true
+                allows_multiple: false
+            }
+            let picked = try { ui.desktop.open_files(opts)? } catch {
+                e => {
+                    s.status = "Could not open the file dialog: $e"
+                    .None
+                }
+            }
+            if picked is .Some(paths) {
+                if paths.len() > 0u64 { open_bundle_path(mut s, paths[0]) }
+            }
+        }
+        .SelectBundle(i) => {
+            let idx = i.to_u64()
+            if idx < s.bundle_paths.len() {
+                let path = s.bundle_paths[idx].clone()
+                if !(s.loaded_path == path && s.open) {
+                    open_bundle_path(mut s, path)
+                }
+            }
+        }
+        .SelectPlugin(i) => {
+            let idx = i.to_u64()
+            if idx < s.plugin_names.len() && s.selected_plugin >= 0i64 && s.selected_plugin.to_u64() != idx {
+                release_all_held(mut s)
+                open_plugin(mut s, idx.to_i64())
+            }
+        }
+        .ParamChanged(i, ratio) => {
+            let idx = i.to_u64()
+            if s.open && idx < s.params.len() {
+                let lo = s.params[idx].min
+                let hi = s.params[idx].max
+                let flags = s.params[idx].flags
+                let r = ui.clamp01(ratio).to_f64()
+                let v = lo + (hi - lo) * r
+                if (flags & 1u32) != 0u32 { v = std.f64.round(v) }
+                s.params[idx].value = v
+                Hx.hx_set_param(idx.to_i32(), v)
+                s.params[idx].text = param_text(idx.to_i32(), v)
+            }
+        }
+        .ResetDefaults => {
+            if s.open {
+                for i in 0..s.params.len() {
+                    let def = s.params[i].default_value
+                    Hx.hx_set_param(i.to_i32(), def)
+                    s.params[i].value = def
+                    s.params[i].text = param_text(i.to_i32(), def)
+                }
+                s.status = "Restored all parameters to the plugin's defaults."
+            }
+        }
+        .NoteDown(key) => {
+            let k = key.to_u64()
+            if s.open && s.has_note && k < 128u64 {
+                if s.hold_notes {
+                    if s.held_keys[k] {
+                        Hx.hx_note_off(key)
+                        s.held_keys[k] = false
+                    } else {
+                        Hx.hx_note_on(key, 0.85f64)
+                        s.held_keys[k] = true
+                    }
+                } else if !s.held_keys[k] {
+                    Hx.hx_note_on(key, 0.85f64)
+                    s.held_keys[k] = true
+                    cmds.after(std.time.millis(550), Msg.NoteTimed(key))
+                }
+            }
+        }
+        .NoteTimed(key) => {
+            let k = key.to_u64()
+            if k < 128u64 && s.held_keys[k] {
+                Hx.hx_note_off(key)
+                s.held_keys[k] = false
+            }
+        }
+        .AuditionNote => {
+            if s.open && s.has_note {
+                if s.held_keys[60u64] {
+                    Hx.hx_note_off(60i32)
+                    s.held_keys[60u64] = false
+                } else {
+                    Hx.hx_note_on(60i32, 0.9f64)
+                    s.held_keys[60u64] = true
+                    cmds.after(std.time.millis(900), Msg.NoteTimed(60i32))
+                }
+            }
+        }
+        .AllNotesOff => {
+            release_all_held(mut s)
+            s.status = "All notes off."
+        }
+        .ResetPlugin => {
+            if s.open {
+                Hx.hx_reset_plugin()
+                s.status = "Called plugin reset()."
+            }
+        }
+        .ToggleHold => {
+            s.hold_notes = !s.hold_notes
+            if !s.hold_notes { release_all_held(mut s) }
+            s.status = if s.hold_notes { "Hold notes: on-screen keys toggle on and off." } else { "Hold notes: keys play a short note." }
+        }
+        .ToggleAudio => {
+            if s.open {
+                if s.audio_running {
+                    Hx.hx_audio_stop()
+                } else {
+                    let _ = Hx.hx_audio_start()
+                }
+                s.audio_running = Hx.hx_audio_running() > 0
+                s.status = if s.audio_running { "Audio output running (48 kHz)." } else { "Audio output stopped." }
+            }
+        }
+        .Volume(v) => {
+            s.volume = ui.clamp01(v)
+            Hx.hx_set_volume(s.volume.to_f64())
+        }
+        .SaveState => {
+            if s.open && s.has_state {
+                let err: Vec<u8> = Vec.filled(512u64, 0u8)
+                let path = state_path()
+                let rc = Hx.hx_save_state(path, mut err)
+                s.status = if rc == 0 { "Saved plugin state to $path" } else { "Save state failed: ${buf_text(err.view_of())}" }
+            }
+        }
+        .LoadState => {
+            if s.open && s.has_state {
+                let err: Vec<u8> = Vec.filled(512u64, 0u8)
+                let path = state_path()
+                let rc = Hx.hx_load_state(path, mut err)
+                if rc == 0 {
+                    refresh_param_values(mut s)
+                    s.status = "Loaded plugin state from $path"
+                } else {
+                    s.status = "Load state failed: ${buf_text(err.view_of())}"
+                }
+            }
+        }
+        .Tick => {
+            s.tick_scheduled = false
+            Hx.hx_poll()
+            if s.open && Hx.hx_take_params_dirty() > 0 {
+                load_params(mut s)
+                s.audio_running = Hx.hx_audio_running() > 0
+            }
+            let raw = Hx.hx_level()
+            let lvl = if std.f32.is_finite(raw) { ui.clamp01(raw) } else { 0.0f32 }
+            let decayed = s.level * 0.86f32
+            s.level = if lvl > decayed { lvl } else { decayed }
+        }
+        .Quit => {
+            release_all_held(mut s)
+            Hx.hx_close()
+            s.open = false
+            cmds.quit()
+        }
+    }
+    if !s.tick_scheduled {
+        s.tick_scheduled = true
+        cmds.after(std.time.millis(50), Msg.Tick)
+    }
+}
+
+fn paint_knob(mut c: ui.canvas.Ctx, ratio: f32, body: ui.Color, rim: ui.Color, track: ui.Color, fill: ui.Color, ink: ui.Color) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let cx = w * 0.5f32
+    let cy = h * 0.5f32
+    let center = ui.canvas.Pt.new(cx, cy)
+    let side = std.num.min(w, h)
+    let r_body = side * 0.37f32
+    let r_ring = r_body + 4.0f32
+    let tau: f32 = 6.28318531f32
+
+    // Filled knob body: triangle fan.
+    let n = 32u64
+    for i in 0..n {
+        let a0 = tau * i.to_f32() / n.to_f32()
+        let a1 = tau * (i + 1u64).to_f32() / n.to_f32()
+        let p0 = ui.canvas.Pt.new(cx + r_body * std.f32.cos(a0), cy + r_body * std.f32.sin(a0))
+        let p1 = ui.canvas.Pt.new(cx + r_body * std.f32.cos(a1), cy + r_body * std.f32.sin(a1))
+        ui.canvas.Ctx.tri_solid(mut c, center, p0, p1, body, 0u32)
+    }
+
+    // Rim.
+    let rim_st = ui.canvas.StrokeStyle { width: 1.5f32, ink: rim }
+    ui.canvas.Ctx.arc(mut c, center, r_body, 0.0f32, tau, rim_st)
+
+    // Value ring: 270 degrees from lower-left to lower-right.
+    let a0: f32 = -2.3561945f32
+    let a1: f32 = 2.3561945f32
+    let track_st = ui.canvas.StrokeStyle { width: 4.0f32, ink: track, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.ring(mut c, center, r_ring, a0, a1, 1.0f32, track_st)
+    let r = ui.clamp01(ratio)
+    if r > 0.0005f32 {
+        let fill_st = ui.canvas.StrokeStyle { width: 4.0f32, ink: fill, caps: ui.CAP_ROUND }
+        ui.canvas.Ctx.ring(mut c, center, r_ring, a0, a1, r, fill_st)
+    }
+
+    // Pointer line.
+    let ang = a0 + r * (a1 - a0)
+    let dx = std.f32.cos(ang)
+    let dy = std.f32.sin(ang)
+    let p_in = ui.canvas.Pt.new(cx + dx * r_body * 0.16f32, cy + dy * r_body * 0.16f32)
+    let p_out = ui.canvas.Pt.new(cx + dx * r_body * 0.84f32, cy + dy * r_body * 0.84f32)
+    let ind_st = ui.canvas.StrokeStyle { width: 2.5f32, ink: ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, p_in, p_out, ind_st)
+}
+
+fn param_ratio(p: ParamView) -> f32 {
+    let span = p.max - p.min
+    if !(span > 0.0) { return 0.0f32 }
+    ui.clamp01(((p.value - p.min) / span).to_f32())
+}
+
+fn knob<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: ParamView,
+    theme: ui.Theme,
+    on_change: |f32| -> Msg,
+) {
+    let ratio = param_ratio(p)
+    let name_st = v.style(ui.Style {
+        font: ui.Font.aligned(10.5f32, ui.FACE_MEDIUM, .Center)
+        color: .Some(theme.muted)
+    })
+    let val_st = v.style(ui.Style {
+        font: ui.Font.aligned(10.5f32, ui.FACE_TABULAR_MONO, .Center)
+        color: .Some(theme.text)
+    })
+    let body = ui.Color.from_rgb(0x2c2f3au32, 1.0)
+    let rim = theme.border
+    let track = theme.subtle.with_alpha(0.35f32)
+    let fill = theme.accent
+    let ink = theme.text
+    v.col(key, ui.Box { w: .Fixed(104.0f32), gap: 1.0f32, align: .Center }) { mut v =>
+        v.text("name", clipped(p.name, 15u64), name_st)
+        v.stack("knob", ui.Box { w: .Fixed(86.0f32), h: .Fixed(86.0f32) }) { mut v =>
+            v.canvas("dial", ui.Size { w: 86.0f32, h: 86.0f32 }, |mut c, _t| {
+                paint_knob(mut c, ratio, body, rim, track, fill, ink)
+            })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { return .None }
+                let r = ui.clamp01((ev.x - ev.rect.x) / ev.rect.w)
+                if std.f32.abs(r - ratio) < 0.0005f32 { .None } else { .Some(on_change(r)) }
+            })
+        }
+        v.text("val", clipped(p.text, 12u64), val_st)
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0f32) })
+    let title = v.style(ui.Style { font: ui.Font.sized(24.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let heading = v.style(ui.Style { font: ui.Font.sized(14.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let ptitle = v.style(ui.Style { font: ui.Font.sized(18.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let body = v.style(ui.Style { color: .Some(t.text) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let meta = v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(11.5f32, ui.FACE_MEDIUM) })
+    let accent_text = v.style(ui.Style { color: .Some(t.accent), font: ui.Font.sized(12.5f32, ui.FACE_MEDIUM) })
+    let card = v.style(ui.Style {
+        radius: 12.0f32
+        corners: .Squircle
+        bg: .Some(t.surface)
+        border_w: 1.0f32
+        border: .Some(t.border)
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+    })
+
+    v.col("root", ui.Box { h: .Fill, gap: 12.0f32, style: root }) { mut v =>
+        // Header
+        v.row("header", ui.Box { align: .Center, gap: 12.0f32 }) { mut v =>
+            v.col("header_text", ui.Box { gap: 2.0f32 }) { mut v =>
+                v.text("title", "CLAP Harness", title)
+                v.text("subtitle", "Load any CLAP plugin, twist its declared knobs, play notes, and listen — no DAW required.", muted)
+            }
+            v.space()
+            let audio_txt = if s.open && s.audio_running { "● Audio running · 48 kHz" } else if s.open { "○ Audio stopped" } else { "No plugin" }
+            v.text("audio_state", audio_txt, if s.open && s.audio_running { accent_text } else { muted })
+        }
+
+        // Sidebar + main
+        v.row("main", ui.Box { gap: 12.0f32, h: .Fill }) { mut v =>
+            // Sidebar
+            v.col("side", ui.Box { w: .Fixed(300.0f32), h: .Fill, gap: 8.0f32, style: card }) { mut v =>
+                v.row("side_head", ui.Box { align: .Center }) { mut v =>
+                    v.text("h_plugins", "Plugins", heading)
+                    v.space()
+                    ui.kit.button(mut v, "rescan", "Rescan", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0f32 }, .Dark, Msg.Rescan)
+                }
+                ui.kit.button(mut v, "open", "Open .clap…", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0f32, fill: true }, .Dark, Msg.OpenDialog)
+                v.scroll("plugin_scroll", ui.Box { h: .Fill, gap: 4.0f32 }) { mut v =>
+                    if s.bundle_labels.is_empty() {
+                        v.text("none", "No CLAP bundles found. Use Open .clap… to load a bundle directly.", muted)
+                    }
+                    for i in 0..s.bundle_labels.len() {
+                        let selected = s.selected_bundle >= 0i64 && s.selected_bundle.to_u64() == i
+                        ui.kit.button(mut v, "b${i}", s.bundle_labels[i], ui.kit.ButtonStyle {
+                            kind: if selected { .Primary } else { .Secondary }
+                            size: .Md
+                            radius: 8.0f32
+                            fill: true
+                        }, .Dark, Msg.SelectBundle(i.to_u32()))
+                        if selected && s.plugin_names.len() > 1u64 {
+                            for j in 0..s.plugin_names.len() {
+                                let psel = s.selected_plugin >= 0i64 && s.selected_plugin.to_u64() == j
+                                ui.kit.button(mut v, "p${i}-${j}", "· ${s.plugin_names[j]}", ui.kit.ButtonStyle {
+                                    kind: if psel { .Primary } else { .Ghost }
+                                    size: .Sm
+                                    radius: 6.0f32
+                                    fill: true
+                                }, .Dark, Msg.SelectPlugin(j.to_u32()))
+                            }
+                        }
+                    }
+                }
+                v.text("side_hint", "Searches ~/Library/Audio/Plug-Ins/CLAP, /Library/Audio/Plug-Ins/CLAP, CLAP_PATH, and ~/Documents/SoundMatch.", muted)
+            }
+
+            // Main column
+            v.col("main_col", ui.Box { gap: 12.0f32, h: .Fill, w: .Fill }) { mut v =>
+                // Plugin info
+                v.col("card_info", ui.Box { style: card, gap: 3.0f32 }) { mut v =>
+                    if s.open {
+                        v.text("pname", s.plugin_name, ptitle)
+                        v.text("meta", "${s.plugin_vendor} · v${s.plugin_version} · ${s.plugin_id}", meta)
+                        if !s.plugin_desc.is_empty() {
+                            v.text("desc", clipped(s.plugin_desc, 150u64), muted)
+                        }
+                        if s.has_input {
+                            v.text("input_note", "Audio input detected: a quiet 220 Hz test tone is fed in so effects make sound.", muted)
+                        }
+                    } else {
+                        v.text("pname", "No plugin loaded", ptitle)
+                        v.text("desc", "Pick a CLAP bundle on the left or open any .clap bundle. Its declared parameters appear as knobs below, and you can play notes with the on-screen keys or your computer keyboard.", muted)
+                    }
+                }
+
+                // Play controls + piano keyboard
+                v.col("card_play", ui.Box { style: card, gap: 8.0f32 }) { mut v =>
+                    v.row("play_row1", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        ui.kit.button(mut v, "audition", "Audition C4", ui.kit.ButtonStyle {
+                            kind: .Primary, size: .Md, radius: 8.0f32, disabled: !(s.open && s.has_note)
+                        }, .Dark, Msg.AuditionNote)
+                        ui.kit.button(mut v, "alloff", "All notes off", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Md, radius: 8.0f32, disabled: !s.open
+                        }, .Dark, Msg.AllNotesOff)
+                        ui.kit.button(mut v, "reset", "Reset plugin", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Md, radius: 8.0f32, disabled: !s.open
+                        }, .Dark, Msg.ResetPlugin)
+                        ui.kit.button(mut v, "save", "Save state", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Md, radius: 8.0f32, disabled: !(s.open && s.has_state)
+                        }, .Dark, Msg.SaveState)
+                        ui.kit.button(mut v, "load", "Load state", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Md, radius: 8.0f32, disabled: !(s.open && s.has_state)
+                        }, .Dark, Msg.LoadState)
+                        v.space()
+                        v.col("hold_wrap", ui.Box { w: .Fixed(176.0f32) }) { mut v =>
+                            ui.kit.switch(mut v, "hold", "Hold notes", s.hold_notes, .ToggleHold, .Dark)
+                        }
+                    }
+                    v.row("play_row2", ui.Box { gap: 10.0f32, align: .Center }) { mut v =>
+                        v.text("vol_lbl", "Volume", muted)
+                        ui.kit.slider(mut v, "vol", "", s.volume, ui.kit.SliderSpec {
+                            min: 0.0f32
+                            max: 1.0f32
+                            step: 0.01f32
+                            width: 160.0f32
+                        }, .Dark, |x| Msg.Volume(x))
+                        v.text("vol_val", "${fmt_pct(s.volume)}%", body)
+                        v.space()
+                        v.text("lvl_lbl", "Output", muted)
+                        ui.kit.meter(mut v, "lvl", ui.clamp01(s.level), 0.75f32, 0.95f32, 140.0f32, .Dark)
+                        ui.kit.button(mut v, "audio", if s.audio_running { "Stop audio" } else { "Start audio" }, ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Sm, radius: 6.0f32, disabled: !s.open
+                        }, .Dark, Msg.ToggleAudio)
+                    }
+                    // On-screen keyboard: C3..C5 (MIDI 48..72), chromatic strip.
+                    v.row("keys", ui.Box { gap: 3.0f32, h: .Fixed(66.0f32) }) { mut v =>
+                        for k in 0..25u64 {
+                            let key = 48i32 + k.to_i32()
+                            let active = s.held_keys[key.to_u64()]
+                            let black = is_black_key(key)
+                            let bg = if active { t.accent } else if black { ui.Color.from_rgb(0x1b1c21u32, 1.0) } else { ui.Color.from_rgb(0xe8e8ec, 1.0) }
+                            let fg = if active { ui.Color.from_rgb(0xffffffu32, 1.0) } else if black { ui.Color.from_rgb(0xb4b4beu32, 1.0) } else { ui.Color.from_rgb(0x18181bu32, 1.0) }
+                            let key_st = v.style(ui.Style {
+                                bg: .Some(bg)
+                                radius: 5.0f32
+                                border_w: 1.0f32
+                                border: .Some(t.border)
+                            })
+                            let lbl_st = v.style(ui.Style {
+                                color: .Some(fg)
+                                font: ui.Font.aligned(10.0f32, ui.FACE_MEDIUM, .Center)
+                            })
+                            v.col_ix(k, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: key_st }, |mut v| {
+                                v.on_click(Msg.NoteDown(key))
+                                v.text("lbl", note_name(key), lbl_st)
+                            })
+                        }
+                    }
+                    v.text("kbd_hint", "Computer keyboard: A W S E D F T G Y H U J K (C4–C5). Click keys to play; Hold latches on-screen keys until clicked again.", muted)
+                }
+
+                // Parameters
+                v.col("card_params", ui.Box { style: card, gap: 6.0f32, h: .Fill }) { mut v =>
+                    v.row("params_head", ui.Box { align: .Center }) { mut v =>
+                        let ptxt = if s.open { "Parameters (${s.param_total})" } else { "Parameters" }
+                        v.text("ph", ptxt, heading)
+                        if s.open && (s.latency > 0 || s.tail > 0) {
+                            v.text("lat_tail", "  latency ${s.latency} · tail ${s.tail}", meta)
+                        }
+                        v.space()
+                        ui.kit.button(mut v, "defaults", "Reset to defaults", ui.kit.ButtonStyle {
+                            kind: .Secondary, size: .Sm, radius: 6.0f32, disabled: !(s.open && s.param_total > 0u64)
+                        }, .Dark, Msg.ResetDefaults)
+                    }
+                    if !s.open {
+                        v.text("no_plugin", "Load a plugin to see its declared parameters.", muted)
+                    } else if s.param_total == 0u64 {
+                        v.text("no_params", "This plugin declares no parameters (no clap.params extension).", muted)
+                    } else {
+                        v.scroll("params_scroll", ui.Box { h: .Fill, gap: 4.0f32 }) { mut v =>
+                            let shown = if s.params.len() < MAX_SHOWN_PARAMS { s.params.len() } else { MAX_SHOWN_PARAMS }
+                            let rows = (shown + KNOB_COLS - 1u64) / KNOB_COLS
+                            for r in 0..rows {
+                                v.row_ix(r, ui.Box { gap: 6.0f32, align: .Center }) { mut v =>
+                                    for c in 0..KNOB_COLS {
+                                        let idx = r * KNOB_COLS + c
+                                        if idx < shown {
+                                            knob(mut v, "k${idx}", s.params[idx], t, |ratio| Msg.ParamChanged(idx.to_u32(), ratio))
+                                        }
+                                    }
+                                }
+                            }
+                            if s.param_total > shown {
+                                v.text("more", "Showing the first ${shown} of ${s.param_total} parameters.", muted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Footer
+        v.row("footer", ui.Box { gap: 10.0f32, align: .Center }) { mut v =>
+            v.text("status", s.status, muted)
+            v.space()
+            ui.kit.button(mut v, "quit", "Quit", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0f32 }, .Dark, Msg.Quit)
+        }
+    }
+
+    // Computer keyboard → notes C4..E5 (A W S E D F T G Y H U J K).
+    v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods {}, Msg.NoteDown(60i32))
+    v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods {}, Msg.NoteDown(61i32))
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods {}, Msg.NoteDown(62i32))
+    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, Msg.NoteDown(63i32))
+    v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods {}, Msg.NoteDown(64i32))
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, Msg.NoteDown(65i32))
+    v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods {}, Msg.NoteDown(66i32))
+    v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, Msg.NoteDown(67i32))
+    v.key(ui.KeyIn.Char { ch: 'y' }, ui.Mods {}, Msg.NoteDown(68i32))
+    v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods {}, Msg.NoteDown(69i32))
+    v.key(ui.KeyIn.Char { ch: 'u' }, ui.Mods {}, Msg.NoteDown(70i32))
+    v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods {}, Msg.NoteDown(71i32))
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods {}, Msg.NoteDown(72i32))
+}
+
+fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
+    let s = AppState {}
+    scan_plugins(mut s)
+    s.status = "Found ${s.bundle_paths.len()} CLAP bundle(s). Select one to load it."
+    s
+}
+
+pub fn main() -> u8 {
+    provide { Hx, std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } {
+            let initial = init_state()
+            match std.sys.Env.var("CLAP_HARNESS_PLUGIN") {
+                .Some(p) => if !p.is_empty() { open_bundle_path(mut initial, p) },
+                .None => (),
+            }
+            let code = ui.app.run("CLAP Harness", WINDOW_W, WINDOW_H, move initial, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+            Hx.hx_close()
+            code
+        }
+    }
+}

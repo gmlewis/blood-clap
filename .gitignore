@@ -1,0 +1,7 @@
+/clap_harness
+/soundmatch
+*.o
+*.a
+/exports/
+/SoundMatch.app
+/CLAP Harness.app

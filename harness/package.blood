@@ -1,0 +1,26 @@
+/// clap_harness: standalone Blood desktop CLAP host ("CLAP Harness"). Loads any CLAP 1.x
+/// plugin bundle, draws controls for its declared parameters, plays notes, and streams the
+/// plugin's audio output through CoreAudio's AudioQueue. The native host engine lives in
+/// host_engine.c; the UI is pure Blood (`pkg/ui`).
+Package {
+    name: "clap_harness"
+    src: "."
+    entry: "clap_harness.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["hx_*"]
+        common: Link {
+            c_sources: ["host_engine.c"]
+            include_dirs: ["."]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        macos: Link {
+            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "Foundation"]
+        }
+    }
+}

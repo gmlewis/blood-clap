@@ -1,0 +1,341 @@
+/// Minimal WAV codec, target loading/normalization, preview WAV output, and macOS playback.
+/// Pure Blood: no first-party packages, so the same file can be copied into generated plugins
+/// if needed.
+namespace soundmatch.io
+
+pub struct WavError {
+    pub message: str
+}
+
+pub struct TargetError {
+    pub message: str
+}
+
+pub struct Clip {
+    pub sample_rate: u32
+    pub samples: Vec<f32>
+}
+
+/// Normalized, onset-trimmed, mono target audio.
+pub struct Target {
+    pub samples: Vec<f32>
+    pub sample_rate: f32
+    pub duration_s: f32
+    /// Normalized pitch-parameter prior in [0, 1]; 0.5 when no clear pitch was found.
+    pub pitch_hint: f32
+    pub name: str
+}
+
+pub const MAX_TARGET_SECONDS: f32 = 1.5
+const MIN_FRAMES: u64 = 2048u64
+
+priv fn werr(msg: str) -> WavError {
+    WavError { message: msg.clone() }
+}
+
+@inline
+priv fn rd_u16(d: [u8], off: u64) -> u16 {
+    d[off].to_u16() | (d[off + 1u64].to_u16() << 8u16)
+}
+
+@inline
+priv fn rd_u32(d: [u8], off: u64) -> u32 {
+    d[off].to_u32() | (d[off + 1u64].to_u32() << 8u32) | (d[off + 2u64].to_u32() << 16u32) | (d[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn tag_eq(d: [u8], off: u64, a: u8, b: u8, c: u8, e: u8) -> bool {
+    off + 4u64 <= d.len() && d[off] == a && d[off + 1u64] == b && d[off + 2u64] == c && d[off + 3u64] == e
+}
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    let u = v.to_u32()
+    out.push((u & 0xFFu32).to_u8())
+    out.push(((u >> 8u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn push_tag(mut out: Vec<u8>, a: u8, b: u8, c: u8, e: u8) {
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out.push(e)
+}
+
+/// Decodes a RIFF/WAVE byte slice (8/16/24/32-bit PCM or 32-bit IEEE float, any channel
+/// count) into mono `f32` samples by averaging channels.
+pub fn decode_wav_mono(data: [u8]) -> Clip fails { WavError } {
+    if data.len() < 44u64 { fail werr("file too small to be a WAV") }
+    if !tag_eq(data, 0u64, 'R', 'I', 'F', 'F') || !tag_eq(data, 8u64, 'W', 'A', 'V', 'E') {
+        fail werr("not a RIFF/WAVE file")
+    }
+    let fmt_tag: u16 = 0u16
+    let channels: u16 = 0u16
+    let sample_rate: u32 = 0u32
+    let bits: u16 = 0u16
+    let fmt_found = false
+    let data_off: u64 = 0u64
+    let data_len: u64 = 0u64
+    let data_found = false
+    let pos: u64 = 12u64
+    while pos + 8u64 <= data.len() {
+        let size = rd_u32(data, pos + 4u64).to_u64()
+        let body = pos + 8u64
+        if tag_eq(data, pos, 'f', 'm', 't', ' ') {
+            if size < 16u64 || body + 16u64 > data.len() { fail werr("malformed fmt chunk") }
+            fmt_tag = rd_u16(data, body)
+            channels = rd_u16(data, body + 2u64)
+            sample_rate = rd_u32(data, body + 4u64)
+            bits = rd_u16(data, body + 14u64)
+            if fmt_tag == 0xFFFEu16 && size >= 40u64 && body + 26u64 <= data.len() {
+                fmt_tag = rd_u16(data, body + 24u64)
+            }
+            fmt_found = true
+        } else if tag_eq(data, pos, 'd', 'a', 't', 'a') {
+            data_off = body
+            data_len = if body + size > data.len() { data.len() - body } else { size }
+            data_found = true
+        }
+        pos = body + size + (size & 1u64)
+    }
+    if !fmt_found || !data_found { fail werr("missing fmt or data chunk") }
+    if channels == 0u16 || sample_rate == 0u32 { fail werr("invalid WAV header") }
+    let bytes_per_sample = (bits.to_u64() + 7u64) / 8u64
+    if bytes_per_sample == 0u64 { fail werr("invalid bits per sample") }
+    if !(fmt_tag == 1u16 || (fmt_tag == 3u16 && bits == 32u16)) { fail werr("unsupported WAV encoding") }
+    if bits != 8u16 && bits != 16u16 && bits != 24u16 && bits != 32u16 { fail werr("unsupported WAV bit depth") }
+    let frame_bytes = channels.to_u64() * bytes_per_sample
+    let frames = data_len / frame_bytes
+    let samples: Vec<f32> = Vec.with_capacity(frames)
+    let inv_ch = channels.to_f32()
+    for fi in 0..frames {
+        let sum: f32 = 0.0
+        let base = data_off + fi * frame_bytes
+        for c in 0..channels.to_u64() {
+            let o = base + c * bytes_per_sample
+            let s = if fmt_tag == 3u16 {
+                let raw = std.f32.from_bits(rd_u32(data, o))
+                if std.f32.is_finite(raw) { raw } else { 0.0 }
+            } else if bits == 8u16 {
+                (data[o].to_f32() - 128.0) / 128.0
+            } else if bits == 16u16 {
+                rd_u16(data, o).to_i16().to_f32() / 32768.0
+            } else if bits == 24u16 {
+                let lo = data[o].to_u32()
+                let mid = data[o + 1u64].to_u32()
+                let hi = data[o + 2u64].to_u32()
+                let v = lo | (mid << 8u32) | (hi << 16u32)
+                let signed = if (v & 0x800000u32) != 0u32 { (v | 0xFF000000u32).to_i32() } else { v.to_i32() }
+                signed.to_f32() / 8388608.0
+            } else {
+                rd_u32(data, o).to_i32().to_f32() / 2147483648.0
+            }
+            sum += s
+        }
+        samples.push(sum / inv_ch)
+    }
+    Clip { sample_rate, samples }
+}
+
+/// Encodes mono samples as 16-bit PCM RIFF/WAVE bytes.
+pub fn encode_wav_mono_i16(samples: [f32], sample_rate: u32) -> Vec<u8> {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let n = samples.len()
+    let data_bytes = n * 2u64
+    let out: Vec<u8> = Vec.with_capacity(44u64 + data_bytes)
+    push_tag(mut out, 'R', 'I', 'F', 'F')
+    push_u32_le(mut out, (36u64 + data_bytes).to_u32())
+    push_tag(mut out, 'W', 'A', 'V', 'E')
+    push_tag(mut out, 'f', 'm', 't', ' ')
+    push_u32_le(mut out, 16u32)
+    push_u16_le(mut out, 1u16)
+    push_u16_le(mut out, 1u16)
+    push_u32_le(mut out, sr)
+    push_u32_le(mut out, sr * 2u32)
+    push_u16_le(mut out, 2u16)
+    push_u16_le(mut out, 16u16)
+    push_tag(mut out, 'd', 'a', 't', 'a')
+    push_u32_le(mut out, data_bytes.to_u32())
+    for i in 0..n {
+        let v = samples[i]
+        let x = if !(v > -1.0) { -1.0 } else if v > 1.0 { 1.0 } else { v }
+        push_u16_le(mut out, (x * 32767.0).to_i16().to_u16())
+    }
+    out
+}
+
+/// Estimated pitch of `samples` mapped into the synth's normalized pitch range, or 0.5 when
+/// the autocorrelation has no confident peak.
+pub fn estimate_pitch_hint(samples: [f32], sr: f32) -> f32 {
+    let n = samples.len()
+    if n < 512u64 || !(sr > 1000.0) { return 0.5 }
+    let window = if n < 3000u64 { n } else { 3000u64 }
+    let min_lag = std.num.max((sr / 2000.0).to_u64(), 4u64)
+    let max_lag_raw = (sr / 45.0).to_u64()
+    let max_lag = if max_lag_raw + window > n { if n > window { n - window } else { 0u64 } } else { max_lag_raw }
+    if max_lag <= min_lag + 2u64 { return 0.5 }
+    let e0: f32 = 0.0
+    for i in 0..window { e0 += samples[i] * samples[i] }
+    if e0 <= 1.0e-8 { return 0.5 }
+    let best_lag: u64 = 0u64
+    let best_corr: f32 = 0.0
+    let lag = min_lag
+    while lag <= max_lag {
+        let num: f32 = 0.0
+        let e1: f32 = 0.0
+        for i in 0..window {
+            let a = samples[i]
+            let b = samples[i + lag]
+            num += a * b
+            e1 += b * b
+        }
+        let denom = std.f32.sqrt(e0 * e1)
+        if denom > 1.0e-8 {
+            let corr = num / denom
+            if corr > best_corr { best_corr = corr; best_lag = lag }
+        }
+        lag += 1u64
+    }
+    if best_corr < 0.45 || best_lag == 0u64 { return 0.5 }
+    let hz = sr / best_lag.to_f32()
+    let norm = std.f32.log2(hz / 55.0) / std.f32.log2(4186.0 / 55.0)
+    if !std.f32.is_finite(norm) { return 0.5 }
+    if norm < 0.0 { 0.0 } else if norm > 1.0 { 1.0 } else { norm }
+}
+
+/// Normalizes a mono clip: trims leading/trailing silence, caps length, pads very short clips,
+/// and peak-normalizes to 1.0. Returns `(samples, pitch_hint)`.
+pub fn prepare_target(raw: [f32], sample_rate: u32) -> (Vec<f32>, f32) {
+    let sr = if sample_rate == 0u32 { 48000u32 } else { sample_rate }
+    let n = raw.len()
+    if n == 0u64 { return (Vec.new(), 0.5) }
+    let peak: f32 = 0.0
+    for i in 0..n {
+        let a = std.f32.abs(raw[i])
+        if a > peak { peak = a }
+    }
+    if peak < 1.0e-6 {
+        let z: Vec<f32> = Vec.filled(MIN_FRAMES, 0.0)
+        return (z, 0.5)
+    }
+    let thresh = peak * 0.02
+    let start = 0u64
+    for i in 0..n {
+        if std.f32.abs(raw[i]) >= thresh { start = i; break }
+    }
+    let end = n
+    let j = n
+    while j > start {
+        j -= 1u64
+        if std.f32.abs(raw[j]) >= thresh { end = j + 1u64; break }
+    }
+    // Keep a short tail after the last audible sample so decays are not clipped.
+    let sr64 = sr.to_u64()
+    let tail = sr64 / 20u64
+    if end + tail < n { end += tail } else { end = n }
+    let max_frames = (sr.to_f32() * MAX_TARGET_SECONDS).to_u64()
+    let len = if end > start { end - start } else { n }
+    let len = if len > max_frames { max_frames } else { len }
+    let out_len = if len < MIN_FRAMES { MIN_FRAMES } else { len }
+    let out: Vec<f32> = Vec.with_capacity(out_len)
+    for i in 0..out_len {
+        let v = if i < len { raw[start + i] / peak } else { 0.0 }
+        out.push(v)
+    }
+    let hint = estimate_pitch_hint(out.view_of(), sr.to_f32())
+    (out, hint)
+}
+
+/// Loads a target recording from `path`: WAV natively, and any other format macOS `afconvert`
+/// understands (mp3, m4a, aiff, flac, caf, ...) via a temporary WAV fallback.
+pub fn load_target(path: str) -> Target needs { std.sys.Fs, std.sys.Process } fails { TargetError } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists { fail TargetError { message: "file not found: $path" } }
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => fail TargetError { message: "could not read $path" }
+    }
+    let clip: Clip = try { decode_wav_mono(bytes.view_of())? } catch {
+        WavError { .. } => {
+            let tmp = "/tmp/soundmatch_convert_${std.sys.Process.pid()}.wav"
+            let cmd = std.sys.command("/usr/bin/afconvert")
+            std.sys.arg(mut cmd, "-f")
+            std.sys.arg(mut cmd, "WAVE")
+            std.sys.arg(mut cmd, "-d")
+            std.sys.arg(mut cmd, "LEI16")
+            std.sys.arg(mut cmd, path)
+            std.sys.arg(mut cmd, tmp)
+            let ran = try { std.sys.Process.run(cmd)? } catch {
+                std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
+                    fail TargetError { message: "unsupported audio format (could not decode WAV or convert with afconvert)" }
+                }
+            }
+            let _ = ran
+            let cbytes = try { std.sys.Fs.read(tmp)? } catch {
+                std.sys.IoError { .. } => fail TargetError { message: "afconvert produced no output" }
+            }
+            try { decode_wav_mono(cbytes.view_of())? } catch {
+                WavError { message } => fail TargetError { message: "converted audio could not be decoded: $message" }
+            }
+        }
+    }
+    if clip.sample_rate < 8000u32 || clip.sample_rate > 192000u32 {
+        fail TargetError { message: "unsupported sample rate ${clip.sample_rate} Hz" }
+    }
+    let (samples, hint) = prepare_target(clip.samples.view_of(), clip.sample_rate)
+    let peak: f32 = 0.0
+    for v in samples { if std.f32.abs(v) > peak { peak = std.f32.abs(v) } }
+    if peak < 1.0e-6 {
+        fail TargetError { message: "the recording appears to be silent" }
+    }
+    let name = base_name(path)
+    Target {
+        samples
+        sample_rate: clip.sample_rate.to_f32()
+        duration_s: samples.len().to_f32() / clip.sample_rate.to_f32()
+        pitch_hint: hint
+        name
+    }
+}
+
+/// Last path component, for display.
+pub fn base_name(path: str) -> str {
+    let start = 0u64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' { start = i + 1u64 }
+        i += 1u64
+    }
+    path[start..].clone()
+}
+
+/// Writes mono f32 samples to `path` as a 16-bit PCM WAV.
+pub fn write_wav_mono(path: str, samples: [f32], sample_rate: u32) needs { std.sys.Fs } fails { WavError } {
+    let bytes = encode_wav_mono_i16(samples, sample_rate)
+    try { std.sys.Fs.write(path, bytes)? } catch {
+        std.sys.IoError { .. } => fail werr("could not write $path")
+    }
+}
+
+/// Plays an audio file asynchronously with macOS `afplay` (detached; errors are ignored).
+pub fn play_file(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/afplay")
+    std.sys.arg(mut cmd, path)
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Null
+        own_group: false
+        reset_sigpipe: true
+        detached: true
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return }
+    match child.detach() {
+        .Ok(_pid) => ()
+        .Err(std.sys.IoDetachError { child, .. }) => child.abort()
+    }
+}

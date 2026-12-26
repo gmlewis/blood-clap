@@ -1,0 +1,49 @@
+namespace soundmatch.optimizer
+
+test "CEM policy search improves the reward on a synthetic target" {
+    let sr = 48000.0f32
+    let frames = 12000u64
+    let truth = soundmatch.synth.default_params()
+    truth[soundmatch.synth.P_PITCH] = 0.5
+    truth[soundmatch.synth.P_SAW] = 1.0
+    truth[soundmatch.synth.P_SINE] = 0.0
+    truth[soundmatch.synth.P_SQUARE] = 0.0
+    truth[soundmatch.synth.P_TRIANGLE] = 0.0
+    truth[soundmatch.synth.P_CUTOFF] = 0.45
+    truth[soundmatch.synth.P_ATTACK] = 0.3
+    truth[soundmatch.synth.P_DECAY] = 0.55
+    truth[soundmatch.synth.P_SUSTAIN] = 0.4
+    truth[soundmatch.synth.P_FM_INDEX] = 0.0
+    truth[soundmatch.synth.P_NOISE_LEVEL] = 0.0
+    truth[soundmatch.synth.P_UNISON_LEVEL] = 0.0
+    let raw = soundmatch.synth.render_norm(truth, sr, frames)
+    let target_samples = soundmatch.features.normalize_peak(raw.view_of())
+    let target = soundmatch.features.extract_features(target_samples.view_of(), sr)
+    let initial = soundmatch.optimizer.score_params(target, soundmatch.synth.default_params(), sr, frames)
+
+    let cfg = soundmatch.optimizer.Config {
+        population: 32u64
+        elites: 5u64
+        iterations: 30u64
+        seed: 12345u64
+        init_sigma: 0.3
+        min_sigma: 0.02
+        smoothing: 0.75
+        extra_sigma: 0.01
+    }
+    let tr = train_all(target, 0.5, cfg, sr, frames)
+    assert tr.iteration == 30u64
+    assert tr.best_reward > initial
+    assert tr.best_reward > 0.5
+}
+
+test "RNG is deterministic and gaussian stays finite" {
+    let r1 = Rng { state: 7u64 }
+    let r2 = Rng { state: 7u64 }
+    let a = r1.next_f32()
+    let b = r1.next_f32()
+    let c = r2.next_f32()
+    assert a == c
+    assert a != b
+    assert std.f32.is_finite(r2.gaussian())
+}

@@ -1,0 +1,696 @@
+/// Code generation: writes a self-contained CLAP plugin project (Blood synth + CLAP C shim),
+/// builds it, and returns the macOS `.clap` bundle path.
+///
+/// The generated plugin reuses `src/synth.blood` verbatim (namespace renamed), so the
+/// instrument that was trained is the same code the plugin ships.
+namespace soundmatch.codegen
+
+pub struct ExportResult {
+    pub ok: bool
+    pub dir: str
+    pub bundle: str
+    pub log: str
+}
+
+/// Lower-case ASCII slug (`a-z0-9` and single `-`).
+pub fn slugify(name: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(name.len())
+    let i = 0u64
+    while i < name.len() {
+        let b = name.byte(i)
+        let c: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            out.push(c)
+        } else if out.len() > 0u64 && out[out.len() - 1u64] != '-' {
+            out.push('-')
+        }
+        i += 1u64
+    }
+    while out.len() > 0u64 && out[out.len() - 1u64] == '-' {
+        let _ = out.pop() ?? 0u8
+    }
+    if out.is_empty() { return "instrument" }
+    std.text.from_utf8_slice(out.view_of()) ?? "instrument"
+}
+
+/// Human-readable title for a target filename (last component, extension stripped, `_` -> space).
+pub fn display_title(name: str) -> str {
+    let base = soundmatch.io.base_name(name)
+    let end_at = base.len()
+    let i = 0u64
+    while i < base.len() {
+        if base.byte(i) == '.' && i > 0u64 { end_at = i; break }
+        i += 1u64
+    }
+    let stem = base[0..end_at]
+    let out: Vec<u8> = Vec.with_capacity(stem.len())
+    for k in 0..stem.len() {
+        let b = stem.byte(k)
+        let c: u8 = if b == '_' { ' ' } else if b >= 32u8 && b < 127u8 && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' { b } else { ' ' }
+        out.push(c)
+    }
+    let t = (std.text.from_utf8_slice(out.view_of()) ?? "Instrument").trim().clone()
+    if t.is_empty() { return "Instrument" }
+    t
+}
+
+fn defaults_c_array(params: [f32; 24]) -> str {
+    let s = ""
+    for k in 0..soundmatch.synth.N_PARAMS {
+        s.push("   ")
+        s.push(std.text.fmt_f32_fixed(params[k], 6u64))
+        if k + 1u64 == soundmatch.synth.N_PARAMS {
+            s.push("\n")
+        } else {
+            s.push(",\n")
+        }
+    }
+    s.replace("   ", "    ")
+}
+
+fn shq(v: str) -> str {
+    let safe = v.replace("'", "")
+    "'$safe'"
+}
+
+/// Makes `p` absolute using `$PWD` when it is relative (generated build scripts `cd` first).
+fn abs_dir(p: str) -> str needs { std.sys.Env } {
+    if p.len() > 0u64 && p.byte(0) == '/' { return p.clone() }
+    match std.sys.Env.var("PWD") {
+        .Some(d) => if !d.is_empty() { "$d/$p" } else { p.clone() },
+        .None => p.clone(),
+    }
+}
+
+fn write_file(dir: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    let path = "$dir/$name"
+    try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn plist_text(binary: str, plugin_id: str, display: str) -> str {
+    let s = ""
+    s.push(r##"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>"##)
+    s.push(binary)
+    s.push(r##"</string>
+  <key>CFBundleIdentifier</key><string>"##)
+    s.push(plugin_id)
+    s.push(r##"</string>
+  <key>CFBundleName</key><string>"##)
+    s.push(display)
+    s.push(r##"</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+</dict>
+</plist>
+"##)
+    s
+}
+
+fn build_script(binary: str, bundle: str, blood_bin: str, clap_include: str) -> str {
+    let s = ""
+    s.push(r##"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+"##)
+    s.push("BLOOD=")
+    s.push(shq(blood_bin))
+    s.push("\n")
+    s.push(r##""$BLOOD" build soundmatch_plugin --emit staticlib -o libsmplugin.a
+cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"##)
+    s.push(shq(clap_include))
+    s.push(r##" -o shim.o
+mkdir -p "##)
+    s.push(shq("dist/$bundle.clap/Contents/MacOS"))
+    s.push("\ncc -dynamiclib -Wl,-force_load,libsmplugin.a shim.o -o ")
+    s.push(shq("dist/$bundle.clap/Contents/MacOS/$binary"))
+    s.push("\ncp Info.plist ")
+    s.push(shq("dist/$bundle.clap/Contents/Info.plist"))
+    s.push("\nprintf 'Built %s\\n' ")
+    s.push(shq("dist/$bundle.clap"))
+    s.push("\n")
+    s
+}
+
+/// Writes a complete CLAP plugin project under `out_root` for the learned `params`, runs its
+/// `build.sh`, and returns the result. `title` is the target recording's filename.
+pub fn export_plugin(
+    out_root: str,
+    title: str,
+    params: [f32; 24],
+    synth_src_path: str,
+    clap_include: str,
+    blood_bin: str,
+) -> ExportResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let slug = slugify(title)
+    let display = display_title(title)
+    let binary = "SoundMatch-$slug"
+    let bundle_name = "$binary.clap"
+    let plugin_id = "com.soundmatch.$slug"
+    let dir = "$out_root/$binary.source"
+
+    let synth_text = try { std.sys.Fs.read_text(synth_src_path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            return ExportResult { ok: false, dir: dir.clone(), bundle: "", log: "Could not read $synth_src_path" }
+        }
+    }
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { path, .. } => {
+            return ExportResult { ok: false, dir: dir.clone(), bundle: "", log: "Could not create $path" }
+        }
+    }
+
+    let plugin_blood = synth_text.replace("namespace soundmatch.synth", "namespace soundmatch_plugin.synth")
+    let _a = write_file(dir, "package.blood", PACKAGE_BLOOD)
+    let _b = write_file(dir, "plugin.blood", "$plugin_blood$PLUGIN_EXPORTS")
+    let shim = SHIM_TEMPLATE.replace("@SLUG@", slug).replace("@DISPLAY@", display).replace("@DEFAULTS@", defaults_c_array(params))
+    let _c = write_file(dir, "shim.c", shim)
+    let _d = write_file(dir, "build.sh", build_script(binary, binary, blood_bin, abs_dir(clap_include)))
+    let _e = write_file(dir, "Info.plist", plist_text(binary, plugin_id, display))
+
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "build.sh")
+    std.sys.in_dir(mut cmd, dir)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => {
+            return ExportResult { ok: false, dir: dir.clone(), bundle: "", log: "Could not run /bin/sh build.sh" }
+        }
+    }
+    let ok = match out.status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+    let log = if out.stderr.len() > 0u64 { out.stderr.clone() } else { out.stdout.clone() }
+    ExportResult { ok, dir: dir.clone(), bundle: "$dir/dist/$bundle_name", log }
+}
+
+const PACKAGE_BLOOD: str = r##"Package {
+    name: "soundmatch_plugin"
+    src: "."
+    ffi: Ffi { symbols: ["sm_*"] }
+}
+"##
+
+const PLUGIN_EXPORTS: str = r##"
+
+namespace soundmatch_plugin
+
+@export("sm_init")
+pub fn sm_init(state: std.ffi.MutPtr<soundmatch_plugin.synth.SynthState>, sample_rate: f64) {
+    provide { std.Unsafe } {
+        let sr = sample_rate.to_f32()
+        let s = soundmatch_plugin.synth.SynthState.new(sr)
+        state.write(move s)
+    }
+}
+
+@export("sm_set_params")
+pub fn sm_set_params(state: std.ffi.MutPtr<soundmatch_plugin.synth.SynthState>, params: std.ffi.Ptr<f64>) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        for k in 0..soundmatch_plugin.synth.N_PARAMS {
+            let v = params.read_at(k).to_f32()
+            s.p[k] = if !(v > 0.0) { 0.0 } else if v > 1.0 { 1.0 } else { v }
+        }
+        state.write(move s)
+    }
+}
+
+@export("sm_note_on")
+pub fn sm_note_on(state: std.ffi.MutPtr<soundmatch_plugin.synth.SynthState>, key: i32, velocity: f64) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        soundmatch_plugin.synth.note_on(mut s, key, velocity.to_f32())
+        state.write(move s)
+    }
+}
+
+@export("sm_note_off")
+pub fn sm_note_off(state: std.ffi.MutPtr<soundmatch_plugin.synth.SynthState>) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        soundmatch_plugin.synth.note_off(mut s)
+        state.write(move s)
+    }
+}
+
+@export("sm_reset")
+pub fn sm_reset(state: std.ffi.MutPtr<soundmatch_plugin.synth.SynthState>) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        let fresh = soundmatch_plugin.synth.SynthState.new(s.sample_rate)
+        for k in 0..soundmatch_plugin.synth.N_PARAMS { fresh.p[k] = s.p[k] }
+        state.write(move fresh)
+    }
+}
+
+@export("sm_process")
+pub fn sm_process(state: std.ffi.MutPtr<soundmatch_plugin.synth.SynthState>, out_l: std.ffi.MutPtr<f32>, out_r: std.ffi.MutPtr<f32>, frames: u32) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        let n = frames.to_u64()
+        if s.active == 0u32 {
+            for i in 0..n {
+                out_l.write_at(i, 0.0)
+                out_r.write_at(i, 0.0)
+            }
+            return
+        }
+        let patch = soundmatch_plugin.synth.Patch.from_norm(s.p, s.sample_rate)
+        let same_out = out_l.raw() == out_r.raw()
+        for i in 0..n {
+            let v = soundmatch_plugin.synth.step(mut s, patch)
+            out_l.write_at(i, v)
+            if !same_out { out_r.write_at(i, v) }
+        }
+        state.write(move s)
+    }
+}
+"##
+
+const SHIM_TEMPLATE: str = r##"
+/* SoundMatch generated CLAP plugin: CLAP entry/factory/vtables over exported Blood functions. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <clap/clap.h>
+
+#define SM_N_PARAMS 24
+#define SM_STATE_BYTES 1024
+
+extern void sm_init(void *state, double sample_rate);
+extern void sm_set_params(void *state, const double *params);
+extern void sm_note_on(void *state, int32_t key, double velocity);
+extern void sm_note_off(void *state);
+extern void sm_reset(void *state);
+extern void sm_process(void *state, float *out_l, float *out_r, uint32_t frames);
+
+static const char *const sm_param_names[SM_N_PARAMS] = {
+   "Pitch", "Sine", "Saw", "Square", "Triangle", "Detune", "Unison", "FM Ratio",
+   "FM Index", "FM Decay", "Pitch Env", "Pitch Env Decay", "Attack", "Decay",
+   "Sustain", "Cutoff", "Resonance", "Filter Env", "Filter Env Decay", "Noise",
+   "Noise Decay", "Drive", "Filter Mode", "Filter Blend",
+};
+
+static const double sm_param_defaults[SM_N_PARAMS] = {
+@DEFAULTS@};
+
+typedef struct sm_plugin {
+   clap_plugin_t plugin;
+   const clap_host_t *host;
+   double sample_rate;
+   double params[SM_N_PARAMS];
+   _Alignas(16) unsigned char state[SM_STATE_BYTES];
+} sm_plugin_t;
+
+static const char *const sm_features[] = { "instrument", "synthesizer", "stereo", NULL };
+
+static const clap_plugin_descriptor_t sm_desc = {
+   CLAP_VERSION_INIT,
+   "com.soundmatch.@SLUG@",
+   "SoundMatch @DISPLAY@",
+   "SoundMatch",
+   "https://example.invalid/soundmatch",
+   NULL,
+   NULL,
+   "1.0.0",
+   "Instrument learned from a target recording with RL policy search.",
+   sm_features,
+};
+
+static double sm_clamp01(double v) {
+   if (!(v > 0.0)) return 0.0;
+   if (v > 1.0) return 1.0;
+   return v;
+}
+
+static void sm_render_segment(sm_plugin_t *p, const clap_process_t *proc, uint32_t offset, uint32_t count) {
+   if (count == 0u || proc->audio_outputs_count == 0u) return;
+   clap_audio_buffer_t *out = &proc->audio_outputs[0];
+   if (!out->data32 || out->channel_count == 0u) return;
+   float *l = out->data32[0];
+   if (!l) return;
+   l += offset;
+   float *r = l;
+   if (out->channel_count > 1u && out->data32[1]) r = out->data32[1] + offset;
+   for (uint32_t ch = 2u; ch < out->channel_count; ch++) {
+      if (out->data32[ch]) memset(out->data32[ch] + offset, 0, (size_t)count * sizeof(float));
+   }
+   sm_set_params(p->state, p->params);
+   sm_process(p->state, l, r, count);
+}
+
+static clap_process_status CLAP_ABI sm_plugin_process(const clap_plugin_t *plugin, const clap_process_t *proc) {
+   if (!plugin || !proc) return CLAP_PROCESS_ERROR;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   if (!p) return CLAP_PROCESS_ERROR;
+   uint32_t frames = proc->frames_count;
+   uint32_t cursor = 0u;
+   const clap_input_events_t *evs = proc->in_events;
+   uint32_t n = evs ? evs->size(evs) : 0u;
+   for (uint32_t i = 0u; i < n; i++) {
+      const clap_event_header_t *h = evs->get(evs, i);
+      if (!h) continue;
+      if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
+      uint32_t t = h->time <= frames ? h->time : frames;
+      if (t > cursor) {
+         sm_render_segment(p, proc, cursor, t - cursor);
+         cursor = t;
+      }
+      switch (h->type) {
+         case CLAP_EVENT_NOTE_ON: {
+            const clap_event_note_t *e = (const clap_event_note_t *)h;
+            sm_note_on(p->state, (int32_t)e->key, e->velocity);
+            break;
+         }
+         case CLAP_EVENT_NOTE_OFF:
+         case CLAP_EVENT_NOTE_CHOKE: {
+            sm_note_off(p->state);
+            break;
+         }
+         case CLAP_EVENT_PARAM_VALUE: {
+            const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
+            if (e->param_id < SM_N_PARAMS) p->params[e->param_id] = sm_clamp01(e->value);
+            break;
+         }
+         case CLAP_EVENT_MIDI: {
+            const clap_event_midi_t *e = (const clap_event_midi_t *)h;
+            uint8_t status = e->data[0] & 0xF0u;
+            uint8_t key = e->data[1] & 0x7Fu;
+            uint8_t velb = e->data[2] & 0x7Fu;
+            if (status == 0x90u && velb > 0u) {
+               sm_note_on(p->state, (int32_t)key, (double)velb / 127.0);
+            } else if (status == 0x80u || (status == 0x90u && velb == 0u)) {
+               sm_note_off(p->state);
+            }
+            break;
+         }
+         default:
+            break;
+      }
+   }
+   if (cursor < frames) sm_render_segment(p, proc, cursor, frames - cursor);
+   return CLAP_PROCESS_CONTINUE;
+}
+
+static const void *CLAP_ABI sm_plugin_get_extension(const clap_plugin_t *plugin, const char *id);
+
+static bool CLAP_ABI sm_plugin_init(const clap_plugin_t *plugin) {
+   return plugin != NULL && plugin->plugin_data != NULL;
+}
+
+static void CLAP_ABI sm_plugin_destroy(const clap_plugin_t *plugin) {
+   if (!plugin) return;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   if (p) free(p);
+}
+
+static bool CLAP_ABI sm_plugin_activate(const clap_plugin_t *plugin, double sample_rate, uint32_t min_frames, uint32_t max_frames) {
+   (void)min_frames;
+   (void)max_frames;
+   if (!plugin || !plugin->plugin_data) return false;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   p->sample_rate = sample_rate > 1000.0 ? sample_rate : 48000.0;
+   sm_init(p->state, p->sample_rate);
+   sm_set_params(p->state, p->params);
+   return true;
+}
+
+static void CLAP_ABI sm_plugin_deactivate(const clap_plugin_t *plugin) {
+   (void)plugin;
+}
+
+static bool CLAP_ABI sm_plugin_start_processing(const clap_plugin_t *plugin) {
+   (void)plugin;
+   return true;
+}
+
+static void CLAP_ABI sm_plugin_stop_processing(const clap_plugin_t *plugin) {
+   (void)plugin;
+}
+
+static void CLAP_ABI sm_plugin_reset(const clap_plugin_t *plugin) {
+   if (!plugin || !plugin->plugin_data) return;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   sm_reset(p->state);
+}
+
+static void CLAP_ABI sm_plugin_on_main_thread(const clap_plugin_t *plugin) {
+   (void)plugin;
+}
+
+/* ---- clap.audio-ports ---- */
+static uint32_t CLAP_ABI sm_audio_ports_count(const clap_plugin_t *plugin, bool is_input) {
+   (void)plugin;
+   return is_input ? 0u : 1u;
+}
+
+static bool CLAP_ABI sm_audio_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_input, clap_audio_port_info_t *info) {
+   (void)plugin;
+   if (is_input || index != 0u || !info) return false;
+   memset(info, 0, sizeof(*info));
+   info->id = 0u;
+   snprintf(info->name, sizeof(info->name), "%s", "Output");
+   info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+   info->channel_count = 2u;
+   info->port_type = CLAP_PORT_STEREO;
+   info->in_place_pair = CLAP_INVALID_ID;
+   return true;
+}
+
+static const clap_plugin_audio_ports_t sm_audio_ports = {
+   sm_audio_ports_count,
+   sm_audio_ports_get,
+};
+
+/* ---- clap.note-ports ---- */
+static uint32_t CLAP_ABI sm_note_ports_count(const clap_plugin_t *plugin, bool is_input) {
+   (void)plugin;
+   return is_input ? 1u : 0u;
+}
+
+static bool CLAP_ABI sm_note_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_input, clap_note_port_info_t *info) {
+   (void)plugin;
+   if (!is_input || index != 0u || !info) return false;
+   memset(info, 0, sizeof(*info));
+   info->id = 0u;
+   info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+   info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+   snprintf(info->name, sizeof(info->name), "%s", "Notes");
+   return true;
+}
+
+static const clap_plugin_note_ports_t sm_note_ports = {
+   sm_note_ports_count,
+   sm_note_ports_get,
+};
+
+/* ---- clap.params ---- */
+static uint32_t CLAP_ABI sm_params_count(const clap_plugin_t *plugin) {
+   (void)plugin;
+   return SM_N_PARAMS;
+}
+
+static bool CLAP_ABI sm_params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_param_info_t *info) {
+   (void)plugin;
+   if (index >= SM_N_PARAMS || !info) return false;
+   memset(info, 0, sizeof(*info));
+   info->id = index;
+   info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+   info->cookie = NULL;
+   snprintf(info->name, sizeof(info->name), "%s", sm_param_names[index]);
+   snprintf(info->module, sizeof(info->module), "%s", "SoundMatch");
+   info->min_value = 0.0;
+   info->max_value = 1.0;
+   info->default_value = sm_param_defaults[index];
+   return true;
+}
+
+static bool CLAP_ABI sm_params_get_value(const clap_plugin_t *plugin, clap_id id, double *out_value) {
+   if (!plugin || !plugin->plugin_data || !out_value || id >= SM_N_PARAMS) return false;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   *out_value = p->params[id];
+   return true;
+}
+
+static bool CLAP_ABI sm_params_value_to_text(const clap_plugin_t *plugin, clap_id id, double value, char *out_buffer, uint32_t out_buffer_capacity) {
+   (void)plugin;
+   if (id >= SM_N_PARAMS || !out_buffer || out_buffer_capacity == 0u) return false;
+   snprintf(out_buffer, out_buffer_capacity, "%.3f", sm_clamp01(value));
+   return true;
+}
+
+static bool CLAP_ABI sm_params_text_to_value(const clap_plugin_t *plugin, clap_id id, const char *text, double *out_value) {
+   (void)plugin;
+   if (id >= SM_N_PARAMS || !text || !out_value) return false;
+   char *end = NULL;
+   double v = strtod(text, &end);
+   if (end == text) return false;
+   *out_value = sm_clamp01(v);
+   return true;
+}
+
+static void CLAP_ABI sm_params_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
+   (void)out;
+   if (!plugin || !plugin->plugin_data || !in) return;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   uint32_t n = in->size(in);
+   for (uint32_t i = 0u; i < n; i++) {
+      const clap_event_header_t *h = in->get(in, i);
+      if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
+      if (h->type == CLAP_EVENT_PARAM_VALUE) {
+         const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
+         if (e->param_id < SM_N_PARAMS) p->params[e->param_id] = sm_clamp01(e->value);
+      }
+   }
+   sm_set_params(p->state, p->params);
+}
+
+static const clap_plugin_params_t sm_params = {
+   sm_params_count,
+   sm_params_get_info,
+   sm_params_get_value,
+   sm_params_value_to_text,
+   sm_params_text_to_value,
+   sm_params_flush,
+};
+
+/* ---- clap.state ---- */
+static bool sm_write_all(const clap_ostream_t *stream, const void *data, size_t size) {
+   const uint8_t *p = (const uint8_t *)data;
+   size_t left = size;
+   while (left > 0u) {
+      int64_t n = stream->write(stream, p, (uint64_t)left);
+      if (n <= 0) return false;
+      p += n;
+      left -= (size_t)n;
+   }
+   return true;
+}
+
+static bool sm_read_all(const clap_istream_t *stream, void *data, size_t size) {
+   uint8_t *p = (uint8_t *)data;
+   size_t left = size;
+   while (left > 0u) {
+      int64_t n = stream->read(stream, p, (uint64_t)left);
+      if (n <= 0) return false;
+      p += n;
+      left -= (size_t)n;
+   }
+   return true;
+}
+
+static bool CLAP_ABI sm_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
+   if (!plugin || !plugin->plugin_data || !stream) return false;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   static const char magic[4] = { 'S', 'M', 'P', '1' };
+   if (!sm_write_all(stream, magic, 4u)) return false;
+   return sm_write_all(stream, p->params, sizeof(p->params));
+}
+
+static bool CLAP_ABI sm_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
+   if (!plugin || !plugin->plugin_data || !stream) return false;
+   sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
+   char magic[4];
+   if (!sm_read_all(stream, magic, 4u)) return false;
+   if (magic[0] != 'S' || magic[1] != 'M' || magic[2] != 'P' || magic[3] != '1') return false;
+   double values[SM_N_PARAMS];
+   if (!sm_read_all(stream, values, sizeof(values))) return false;
+   for (uint32_t i = 0u; i < SM_N_PARAMS; i++) p->params[i] = sm_clamp01(values[i]);
+   sm_set_params(p->state, p->params);
+   if (p->host && p->host->get_extension) {
+      const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
+      if (hp && hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+   }
+   return true;
+}
+
+static const clap_plugin_state_t sm_state = {
+   sm_state_save,
+   sm_state_load,
+};
+
+static const void *CLAP_ABI sm_plugin_get_extension(const clap_plugin_t *plugin, const char *id) {
+   (void)plugin;
+   if (!id) return NULL;
+   if (strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &sm_audio_ports;
+   if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &sm_note_ports;
+   if (strcmp(id, CLAP_EXT_PARAMS) == 0) return &sm_params;
+   if (strcmp(id, CLAP_EXT_STATE) == 0) return &sm_state;
+   return NULL;
+}
+
+/* ---- factory ---- */
+static uint32_t CLAP_ABI sm_get_plugin_count(const clap_plugin_factory_t *factory) {
+   (void)factory;
+   return 1u;
+}
+
+static const clap_plugin_descriptor_t *CLAP_ABI sm_get_plugin_descriptor(const clap_plugin_factory_t *factory, uint32_t index) {
+   (void)factory;
+   return index == 0u ? &sm_desc : NULL;
+}
+
+static const clap_plugin_t *CLAP_ABI sm_create_plugin(const clap_plugin_factory_t *factory, const clap_host_t *host, const char *plugin_id) {
+   (void)factory;
+   if (!plugin_id || strcmp(plugin_id, sm_desc.id) != 0) return NULL;
+   sm_plugin_t *p = (sm_plugin_t *)calloc(1u, sizeof(sm_plugin_t));
+   if (!p) return NULL;
+   p->host = host;
+   p->sample_rate = 48000.0;
+   memcpy(p->params, sm_param_defaults, sizeof(p->params));
+   p->plugin.desc = &sm_desc;
+   p->plugin.plugin_data = p;
+   p->plugin.init = sm_plugin_init;
+   p->plugin.destroy = sm_plugin_destroy;
+   p->plugin.activate = sm_plugin_activate;
+   p->plugin.deactivate = sm_plugin_deactivate;
+   p->plugin.start_processing = sm_plugin_start_processing;
+   p->plugin.stop_processing = sm_plugin_stop_processing;
+   p->plugin.reset = sm_plugin_reset;
+   p->plugin.process = sm_plugin_process;
+   p->plugin.get_extension = sm_plugin_get_extension;
+   p->plugin.on_main_thread = sm_plugin_on_main_thread;
+   return &p->plugin;
+}
+
+static const clap_plugin_factory_t sm_factory = {
+   sm_get_plugin_count,
+   sm_get_plugin_descriptor,
+   sm_create_plugin,
+};
+
+/* ---- entry ---- */
+static bool CLAP_ABI sm_entry_init(const char *plugin_path) {
+   (void)plugin_path;
+   return true;
+}
+
+static void CLAP_ABI sm_entry_deinit(void) {}
+
+static const void *CLAP_ABI sm_entry_get_factory(const char *factory_id) {
+   if (factory_id && strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID) == 0) return &sm_factory;
+   return NULL;
+}
+
+__attribute__((visibility("default")))
+const clap_plugin_entry_t clap_entry = {
+   CLAP_VERSION_INIT,
+   sm_entry_init,
+   sm_entry_deinit,
+   sm_entry_get_factory,
+};
+"##

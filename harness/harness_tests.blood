@@ -1,0 +1,22 @@
+namespace clap_harness
+
+test "note labels and black-key layout" {
+    assert note_name(60i32) == "C4"
+    assert note_name(61i32) == "C#4"
+    assert note_name(69i32) == "A4"
+    assert note_name(48i32) == "C3"
+    assert is_black_key(61i32) && is_black_key(63i32) && is_black_key(66i32)
+    assert !is_black_key(60i32) && !is_black_key(64i32) && !is_black_key(65i32)
+}
+
+test "path and text helpers" {
+    assert base_name("/a/b/SoundMatch-bell-wav.clap") == "SoundMatch-bell-wav.clap"
+    assert strip_clap_suffix("SoundMatch-bell-wav.clap") == "SoundMatch-bell-wav"
+    assert strip_clap_suffix("plain") == "plain"
+    assert clipped("hello world", 5u64) == "hello.."
+    assert clipped("hi", 5u64) == "hi"
+    let raw: [u8; 8] = b"ab\x00cd\x00\x00\x00"
+    assert buf_text(raw) == "ab"
+    assert take_text(raw, 2i32) == "ab"
+    assert take_text(raw, 0i32) == ""
+}

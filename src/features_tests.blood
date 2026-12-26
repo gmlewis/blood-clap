@@ -1,0 +1,61 @@
+namespace soundmatch.features
+
+test "fft of an impulse has unit magnitude at every bin" {
+    let n = 64u64
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    re[0] = 1.0
+    fft_inplace(mut re, mut im)
+    for b in 0..n {
+        let mag = std.f32.sqrt(re[b] * re[b] + im[b] * im[b])
+        assert std.f32.abs(mag - 1.0) < 1.0e-4
+    }
+}
+
+test "fft of a sine peaks at its bin" {
+    let n = 256u64
+    let k = 16u64
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        re[i] = std.f32.sin(PI2 * k.to_f32() * i.to_f32() / n.to_f32())
+    }
+    fft_inplace(mut re, mut im)
+    let peak_bin: u64 = 0u64
+    let peak_mag: f32 = 0.0
+    for b in 0..n {
+        let mag = std.f32.sqrt(re[b] * re[b] + im[b] * im[b])
+        if mag > peak_mag { peak_mag = mag; peak_bin = b }
+    }
+    assert peak_bin == k || peak_bin == n - k
+    assert peak_mag > 50.0
+}
+
+test "identical signal scores reward 1 and different signal scores less" {
+    let sr = 48000.0f32
+    let n = 24000u64
+    let a = Vec.with_capacity(n)
+    let b = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f32() / sr
+        a.push(std.f32.sin(PI2 * 220.0 * t) * 0.5)
+        b.push(std.f32.sin(PI2 * 660.0 * t) * 0.5 + std.f32.sin(PI2 * 1100.0 * t) * 0.25)
+    }
+    let an = normalize_peak(a.view_of())
+    let tf = extract_features(an.view_of(), sr)
+    let same_loss = candidate_loss(tf, a.view_of(), sr)
+    let diff_loss = candidate_loss(tf, b.view_of(), sr)
+    assert same_loss < 1.0e-4
+    assert diff_loss > same_loss
+    let same_reward = reward_from_loss(same_loss)
+    let diff_reward = reward_from_loss(diff_loss)
+    assert std.f32.abs(same_reward - 1.0) < 0.001
+    assert diff_reward < 0.9 && diff_reward > 0.0
+}
+
+test "normalize_peak scales the loudest sample to one" {
+    let v: Vec<f32> = [0.25, -0.5, 0.125]
+    let out = normalize_peak(v.view_of())
+    assert std.f32.abs(out[1] + 1.0) < 1.0e-6
+    assert std.f32.abs(out[0] - 0.5) < 1.0e-6
+}

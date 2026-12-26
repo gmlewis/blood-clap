@@ -1,0 +1,103 @@
+/// Headless trainer: `blood run --release soundmatch.train_cli.main -- <target.wav> [out_dir]
+/// [iterations] [population]`. Trains, prints progress, and exports the CLAP plugin.
+namespace soundmatch.train_cli
+
+fn say(msg: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(msg)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn parse_u64(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s) ?? fallback
+}
+
+fn parse_f32(s: str, fallback: f32) -> f32 {
+    try {
+        let v = std.num.parse_f64(s)?
+        v.to_f32()
+    } catch {
+        std.Malformed { .. } => fallback
+    }
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 1u64 {
+        let _ = say("usage: soundmatch-train <target.wav> [out_dir] [iterations] [population]\n")
+        return 1u8
+    }
+    let target_path = args[0].clone()
+    let out_root = if args.len() > 1u64 { args[1].clone() } else { "/tmp/soundmatch-cli" }
+    let iterations = if args.len() > 2u64 { parse_u64(args[2], 60u64) } else { 60u64 }
+    let population = if args.len() > 3u64 { parse_u64(args[3], 24u64) } else { 24u64 }
+    let t0 = std.perf.now_ns()
+    let t = try { soundmatch.io.load_target(target_path)? } catch {
+        e => {
+            let _ = say("load failed: ${e.message}\n")
+            return 1u8
+        }
+    }
+    let _ = say("target: ${t.name}  ${t.duration_s}s  sr=${t.sample_rate.to_u32()}  frames=${t.samples.len()}  pitch_hint=${t.pitch_hint}\n")
+    let feats = soundmatch.features.extract_features(t.samples.view_of(), t.sample_rate)
+    let elites = if population >= 32u64 { 6u64 } else if population >= 16u64 { 4u64 } else { 2u64 }
+    let init_sigma = if args.len() > 4u64 { parse_f32(args[4], 0.28f32) } else { 0.28f32 }
+    let smoothing = if args.len() > 5u64 { parse_f32(args[5], 0.75f32) } else { 0.75f32 }
+    let extra_sigma = if args.len() > 6u64 { parse_f32(args[6], 0.01f32) } else { 0.01f32 }
+    let seed = if args.len() > 7u64 { parse_u64(args[7], 1u64) } else { 0x5EED1E55_0000_0001u64 }
+    let cfg = soundmatch.optimizer.Config {
+        population
+        elites
+        iterations
+        seed
+        init_sigma
+        min_sigma: 0.02f32
+        smoothing
+        extra_sigma
+    }
+    let hint = soundmatch.optimizer.grid_pitch(feats, t.sample_rate, t.samples.len())
+    let prior = soundmatch.optimizer.prior_params()
+    prior[soundmatch.synth.P_PITCH] = hint
+    let initial = soundmatch.optimizer.score_params(feats, prior, t.sample_rate, t.samples.len())
+    let _ = say("grid pitch=${std.text.fmt_f32_fixed(hint, 3u64)} (${std.text.fmt_f32_fixed(55.0f32 * std.f32.pow(4186.0f32 / 55.0f32, hint), 1u64)} Hz)  prior reward: ${std.text.fmt_f32_fixed(initial * 100.0f32, 1u64)}%\n")
+    let tr = soundmatch.optimizer.Trainer.new(hint, cfg.seed, cfg.init_sigma)
+    while !tr.done {
+        let res = tr.step(feats, cfg, t.sample_rate, t.samples.len())
+        if res.iteration % 10u64 == 0u64 || tr.done {
+            let el = (std.perf.now_ns() - t0) / 1000000u64
+            let _ = say("iter ${res.iteration}  best ${std.text.fmt_f32_fixed(res.best_reward * 100.0f32, 1u64)}%  mean ${std.text.fmt_f32_fixed(res.mean_reward * 100.0f32, 1u64)}%  (${el} ms)\n")
+        }
+    }
+    let audio_best = soundmatch.synth.render_norm(tr.best_params, t.sample_rate, t.samples.len())
+    let (total, sc0, sc1, sc2, b0, b1, b2, le) = soundmatch.features.candidate_breakdown(feats, audio_best.view_of(), t.sample_rate)
+    let best_wav = "$out_root/best.wav"
+    let wrote = try {
+        soundmatch.io.write_wav_mono(best_wav, audio_best.view_of(), t.sample_rate.to_u32())?
+        true
+    } catch {
+        soundmatch.io.WavError { .. } => {
+            let _ = say("could not write $best_wav\n")
+            false
+        }
+    }
+    if wrote { let _ = say("wrote $best_wav\n") }
+    let _ = say("breakdown: total=${std.text.fmt_f32_fixed(total, 3u64)} sc=(${std.text.fmt_f32_fixed(sc0, 3u64)}, ${std.text.fmt_f32_fixed(sc1, 3u64)}, ${std.text.fmt_f32_fixed(sc2, 3u64)}) b=(${std.text.fmt_f32_fixed(b0, 3u64)}, ${std.text.fmt_f32_fixed(b1, 3u64)}, ${std.text.fmt_f32_fixed(b2, 3u64)}) env=${std.text.fmt_f32_fixed(le, 3u64)}\n")
+    let synth_src = soundmatch.paths.resolve_synth_src() ?? "src/synth.blood"
+    let clap_inc = soundmatch.paths.resolve_clap_include() ?? "vendor/clap/include"
+    let blood_bin = soundmatch.paths.resolve_blood_bin()
+    let export_res = soundmatch.codegen.export_plugin(out_root, t.name, tr.best_params, synth_src, clap_inc, blood_bin)
+    let _ = say("params: ")
+    for k in 0..soundmatch.synth.N_PARAMS {
+        let _ = say("${soundmatch.synth.PARAM_NAMES[k]}=${std.text.fmt_f32_fixed(tr.best_params[k], 3u64)} ")
+    }
+    let _ = say("\n")
+    let _ = say("export ok=${export_res.ok} bundle=${export_res.bundle}\n${export_res.log}\n")
+    if export_res.ok { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}
