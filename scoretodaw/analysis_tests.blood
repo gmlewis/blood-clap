@@ -1,0 +1,140 @@
+namespace scoretodaw.tests
+
+test "escaping helpers protect XML and JSON" {
+    assert scoretodaw.project.xml_escape("a < b & \"c\" 'd'") == "a &lt; b &amp; &quot;c&quot; &apos;d&apos;"
+    assert scoretodaw.ollama.json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+}
+
+test "time signatures and pitches parse" {
+    let s = scoretodaw.project.parse_time_signature("Common time (C, 4/4) with feel in 2")
+    assert s is .Some(v) && v.num == 4u64 && v.den == 4u64
+    let s2 = scoretodaw.project.parse_time_signature("3/4")
+    assert s2 is .Some(v) && v.num == 3u64 && v.den == 4u64
+    let s3 = scoretodaw.project.parse_time_signature("Cut time")
+    assert s3 is .Some(v) && v.num == 2u64 && v.den == 2u64
+    assert scoretodaw.project.parse_time_signature("no signature here") is .None
+    assert scoretodaw.project.parse_pitch("C4") == 60i64
+    assert scoretodaw.project.parse_pitch("A4") == 69i64
+    assert scoretodaw.project.parse_pitch("F#5") == 78i64
+    assert scoretodaw.project.parse_pitch("Bb4") == 70i64
+    assert scoretodaw.project.parse_pitch("C-1") == 0i64
+    assert scoretodaw.project.parse_pitch("H9") == -1i64
+    assert scoretodaw.project.normalize_part("Vocal") == "Melody"
+    assert scoretodaw.project.normalize_part("Piano RH") == "Piano RH"
+    assert scoretodaw.project.normalize_part("Piano left hand") == "Piano LH"
+}
+
+test "Ollama envelope and page JSON decode" {
+    let page = "{\"song_title\":\"MARY, DID YOU KNOW?\",\"composer\":\"Mark Lowry\",\"page_number\":240,\"tempo_marking\":\"Slowly, in 2\",\"tempo_bpm\":72,\"key_signature\":\"One flat; D minor\",\"time_signature\":\"Common time (4/4)\",\"instruments\":[\"Voice\",\"Piano\"],\"form_sections\":[{\"measure\":1,\"name\":\"Intro\"}],\"chords\":[{\"measure\":1,\"beat\":0,\"symbol\":\"Dm\"}],\"dynamics\":[{\"measure\":1,\"beat\":0,\"marking\":\"mp\"}],\"tempo_changes\":[{\"measure\":5,\"beat\":0,\"marking\":\"rit.\",\"bpm\":60}],\"time_signature_changes\":[{\"measure\":6,\"signature\":\"3/4\"}],\"articulations\":[\"fermata\"],\"slurs\":[{\"measure_start\":7,\"measure_end\":8,\"description\":\"phrase\"}],\"ties\":[{\"measure\":7,\"description\":\"held\"}],\"repeats\":[\"Measure 4 is the first ending\"],\"lyrics\":[\"Mary, did you know\"],\"notes\":[{\"measure\":5,\"beat\":2,\"duration_beats\":0.5,\"midi\":64,\"pitch\":\"E4\",\"part\":\"Melody\",\"lyric\":\"Mar-\",\"tie\":false,\"slur\":false},{\"measure\":5,\"beat\":2.5,\"duration_beats\":1.0,\"midi\":64,\"pitch\":\"E4\",\"part\":\"Melody\",\"lyric\":\"y\",\"tie\":true,\"slur\":false}],\"measures_on_page\":9,\"other_observations\":[\"Page 240\"]}"
+    let esc = scoretodaw.ollama.json_escape(page)
+    let envelope = "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"$esc\"},\"done\":true}"
+    let inner = scoretodaw.ollama.parse_ollama_response(envelope)?
+    let a = scoretodaw.ollama.parse_page_analysis(inner)?
+    assert a.song_title == "MARY, DID YOU KNOW?"
+    assert a.page_number is .Some(v) && v == 240.0
+    assert a.notes.len() == 2u64
+    assert a.chords.len() == 1u64
+    assert a.tempo_changes.len() == 1u64
+    assert a.time_signature_changes.len() == 1u64
+    assert a.measures_on_page is .Some(v) && v == 9.0
+}
+
+test "build_project produces valid DAWproject XML" {
+    provide { std.sys.Host } {
+        let page1 = "{\"song_title\":\"MARY, DID YOU KNOW?\",\"composer\":\"Words and Music by MARK LOWRY and BUDDY GREENE\",\"page_number\":240,\"tempo_marking\":\"Slowly, in 2\",\"tempo_bpm\":72,\"key_signature\":\"One flat (B-flat); D minor\",\"time_signature\":\"Common time (C, 4/4)\",\"instruments\":[\"Voice\",\"Piano\"],\"form_sections\":[{\"measure\":1,\"name\":\"Intro\"}],\"chords\":[{\"measure\":1,\"beat\":0,\"symbol\":\"Dm\"},{\"measure\":4,\"beat\":2,\"symbol\":\"A\"}],\"dynamics\":[{\"measure\":1,\"beat\":0,\"marking\":\"mp\"}],\"tempo_changes\":[{\"measure\":5,\"beat\":0,\"marking\":\"rit.\",\"bpm\":60}],\"time_signature_changes\":[{\"measure\":6,\"signature\":\"3/4\"}],\"articulations\":[\"fermata\"],\"slurs\":[{\"measure_start\":7,\"measure_end\":8,\"description\":\"phrase\"}],\"ties\":[{\"measure\":7,\"description\":\"held note\"}],\"repeats\":[\"Measure 4 is the first ending\"],\"lyrics\":[\"Mary, did you know\"],\"notes\":[{\"measure\":5,\"beat\":2,\"duration_beats\":0.5,\"midi\":64,\"pitch\":\"E4\",\"part\":\"Melody\",\"lyric\":\"Mar-\",\"tie\":false,\"slur\":false},{\"measure\":5,\"beat\":2.5,\"duration_beats\":1.0,\"midi\":64,\"pitch\":\"E4\",\"part\":\"Melody\",\"lyric\":\"y\",\"tie\":true,\"slur\":false},{\"measure\":6,\"beat\":0,\"duration_beats\":1.0,\"midi\":65,\"pitch\":\"F4\",\"part\":\"Melody\",\"lyric\":\"know\",\"tie\":false,\"slur\":false}],\"measures_on_page\":9,\"other_observations\":[\"Page 240 & facing page\"]}"
+        let page2 = "{\"song_title\":\"MARY, DID YOU KNOW?\",\"page_number\":241,\"tempo_marking\":\"Freely\",\"tempo_changes\":[{\"measure\":2,\"beat\":0,\"marking\":\"Freely\",\"bpm\":62}],\"notes\":[{\"measure\":1,\"beat\":0,\"duration_beats\":2.0,\"midi\":62,\"pitch\":\"D4\",\"part\":\"Melody\"}],\"measures_on_page\":4}"
+        let a1 = scoretodaw.ollama.parse_page_analysis(page1)?
+        let a2 = scoretodaw.ollama.parse_page_analysis(page2)?
+        let analyses: Vec<scoretodaw.ollama.PageAnalysis> = []
+        analyses.push(move a1)
+        analyses.push(move a2)
+        let names: Vec<str> = ["mary-page-1.jpg", "mary-page-2.jpg"]
+        let built = scoretodaw.project.build_project(analyses.view_of(), names.view_of(), "mary")
+        assert built.title == "MARY, DID YOU KNOW?"
+        assert built.note_count == 3u64
+        assert built.parts.len() == 1u64 && built.parts[0] == "Melody"
+        // Page 2 measure 1 (local numbering) becomes measure 10 (9 measures on page 1).
+        assert built.total_beats > 40.0
+        assert built.project_xml.contains("<TempoAutomation")
+        assert built.project_xml.contains("<TimeSignatureAutomation")
+        assert built.project_xml.contains("<RealPoint time=\"20.000000\"") || built.project_xml.contains("rit.")
+        assert built.project_xml.contains("Chord: Dm")
+        assert built.project_xml.contains("Dynamic: mp")
+        assert built.project_xml.contains("Slur: m.7")
+        assert built.project_xml.contains("Tie (m.7)")
+        assert built.metadata_xml.contains("<Title>MARY, DID YOU KNOW?</Title>")
+        assert built.project_xml.contains("&amp;")
+
+        let td = std.r#test.TempDir.with_prefix("scoretodaw_xml")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let pdir = td.path()
+        let pxml_path = td.join("project.xml")?
+        let mxml_path = td.join("metadata.xml")?
+        std.sys.write_text(pxml_path, built.project_xml)?
+        std.sys.write_text(mxml_path, built.metadata_xml)?
+        let xsd_dir = "/Users/glenn/src/github.com/bitwig/dawproject"
+        let have_xsd = try { std.sys.Fs.exists("$xsd_dir/Project.xsd")? } catch { std.sys.IoError { .. } => false }
+        if have_xsd {
+            let c1 = std.sys.command("/usr/bin/xmllint")
+            std.sys.arg(mut c1, "--noout")
+            std.sys.arg(mut c1, "--schema")
+            std.sys.arg(mut c1, "$xsd_dir/Project.xsd")
+            std.sys.arg(mut c1, pxml_path.clone())
+            let ok1 = try {
+                let o1 = std.sys.Process.run_status(c1)?
+                let good = match o1.status {
+                    .Code { code } => code == 0u8,
+                    _ => false,
+                }
+                if !good { dbg(o1.stderr.clone()) }
+                good
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            assert ok1
+            let c2 = std.sys.command("/usr/bin/xmllint")
+            std.sys.arg(mut c2, "--noout")
+            std.sys.arg(mut c2, "--schema")
+            std.sys.arg(mut c2, "$xsd_dir/MetaData.xsd")
+            std.sys.arg(mut c2, mxml_path.clone())
+            let ok2 = try {
+                let o2 = std.sys.Process.run_status(c2)?
+                let good = match o2.status {
+                    .Code { code } => code == 0u8,
+                    _ => false,
+                }
+                if !good { dbg(o2.stderr.clone()) }
+                good
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            assert ok2
+        }
+        let _ = pdir
+    }
+}
+
+test "page helpers: hints, slugs, titles and order verification" {
+    assert scoretodaw.pages.page_hint("mary-did-you-know-page-1.jpg") == 1i64
+    assert scoretodaw.pages.page_hint("clip_02.JPG") == 2i64
+    assert scoretodaw.pages.page_hint("no-digits.png") == -1i64
+    assert scoretodaw.pages.stem_of("a.b.c.jpg") == "a.b.c"
+    assert scoretodaw.pages.title_from_slug("mary-did-you-know") == "Mary Did You Know"
+    let pages: Vec<scoretodaw.pages.PageItem> = []
+    pages.push(scoretodaw.pages.PageItem { path: "/x/mary-did-you-know-page-1.jpg", name: "mary-did-you-know-page-1.jpg", hint: 1i64, size_kb: 100u64, valid: true, error: "" })
+    pages.push(scoretodaw.pages.PageItem { path: "/x/mary-did-you-know-page-2.jpg", name: "mary-did-you-know-page-2.jpg", hint: 2i64, size_kb: 100u64, valid: true, error: "" })
+    assert scoretodaw.pages.derive_slug(pages.view_of()) == "mary-did-you-know"
+    let v1 = scoretodaw.pages.verify_order(pages.view_of())
+    assert v1.0
+    let rev: Vec<scoretodaw.pages.PageItem> = []
+    rev.push(scoretodaw.pages.PageItem { path: "/x/p2.jpg", name: "mary-did-you-know-page-2.jpg", hint: 2i64, size_kb: 100u64, valid: true, error: "" })
+    rev.push(scoretodaw.pages.PageItem { path: "/x/p1.jpg", name: "mary-did-you-know-page-1.jpg", hint: 1i64, size_kb: 100u64, valid: true, error: "" })
+    let v2 = scoretodaw.pages.verify_order(rev.view_of())
+    assert !v2.0 && v2.1.contains("order looks wrong")
+    let bad: Vec<scoretodaw.pages.PageItem> = []
+    bad.push(scoretodaw.pages.PageItem { path: "/x/bad.png", name: "bad.png", hint: -1i64, size_kb: 0u64, valid: false, error: "not an image" })
+    let v3 = scoretodaw.pages.verify_order(bad.view_of())
+    assert !v3.0
+    assert scoretodaw.pages.parent_dir("/Users/a/Downloads/x.dawproject") == "/Users/a/Downloads"
+    assert scoretodaw.pages.parent_dir("x.dawproject") == ""
+}

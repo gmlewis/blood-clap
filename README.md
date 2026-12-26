@@ -1,23 +1,27 @@
 # SoundMatch + CLAP Harness
 
-Two native macOS desktop apps written in [Blood](https://github.com/anomalyco/blood):
+Three native macOS desktop apps written in [Blood](https://github.com/anomalyco/blood):
 
 - **SoundMatch.app** turns a short recording of a sound into a playable CLAP instrument plugin
   for Bitwig Studio (or any CLAP host).
 - **CLAP Harness.app** is a standalone test harness that loads **any** CLAP 1.x plugin, draws a
   knob for every parameter the plugin declares, lets you play notes, and streams the plugin's
   audio output to your speakers — no DAW needed.
+- **ScoreToDAW.app** turns photos of sheet music pages (PNG/JPG) into a Bitwig `.dawproject`
+  file using a local Ollama vision model, capturing notes, parts, tempo, time signatures,
+  dynamics, chords, slurs, ties, repeats and form as editable tracks and cue markers.
 
-Both ship as `.app` bundles with custom icons (`assets/icons/`).
+All ship as `.app` bundles with custom icons (`assets/icons/`).
 
 ## Quick start
 
 ```sh
-# Build both binaries, package SoundMatch.app and CLAP Harness.app (icons included)
+# Build all binaries and package SoundMatch.app, CLAP Harness.app and ScoreToDAW.app
 tools/build_apps.sh
 
 open SoundMatch.app
 open "CLAP Harness.app"
+open ScoreToDAW.app
 ```
 
 Or run the binaries directly:
@@ -25,8 +29,10 @@ Or run the binaries directly:
 ```sh
 blood build soundmatch.main -o soundmatch         # optimized binary (~5 s)
 blood build clap_harness.main -o clap_harness
+blood build scoretodaw.main -o scoretodaw_app
 ./soundmatch
 ./clap_harness
+./scoretodaw_app
 ```
 
 `blood run --release soundmatch.main` / `blood run --release clap_harness.main` also work.
@@ -57,6 +63,48 @@ blood build clap_harness.main -o clap_harness
   extension callbacks (`request_restart`, `request_callback`, params/state/latency/note-ports/
   audio-ports). One plugin instance is open at a time.
 - `CLAP_HARNESS_PLUGIN=/path/to/Foo.clap ./clap_harness` preloads a plugin at launch.
+
+## ScoreToDAW
+
+1. **Pages**: click **Add photos…** and choose one or more PNG/JPG photos of the sheet-music
+   pages (or launch with `SCORETODAW_PAGES=/a/page-1.jpg:/a/page-2.jpg`). Each row shows the
+   filename, size, validity (magic-byte/PNG-JPEG check) and any filename page-number hint
+   (`p.1`, `p.2`, …); reorder with ↑/↓ or remove with ✕.
+2. **Verify order**: **Verify page order** checks every image and that filename page numbers
+   ascend; the Analyze button stays disabled until the order is verified. Editing the page list
+   resets verification and any analysis results.
+3. **Configure**: Ollama URL (default `http://localhost:11434`) and vision model (default
+   `deepseek-v4.1-flash:1214-cloud`) are editable fields; the output `.dawproject` path is
+   auto-derived from the first page filename (e.g. `~/Downloads/mary-did-you-know.dawproject`).
+4. **Analyze & export**: each page is sent (base64 JPEG/PNG) to Ollama `POST /api/chat` with
+   `stream: false`, `format: json` and a schema prompt that also carries running context (previous
+   pages' measure count and beats) so measure numbering continues across pages. Each response
+   yields strict JSON with title/composer, page number, key/time signature, tempo marking and
+   estimate, instruments, form sections, chords, dynamics, tempo/time-signature changes,
+   articulations, slurs, ties, repeats, lyrics, notes (measure, beat, duration_beats, MIDI,
+   pitch, part, lyric, tie/slur) and observations. The app writes a schema-valid DAWproject 1.0
+   archive (`project.xml` + `metadata.xml` zipped as `<name>.dawproject`): master track plus one
+   note track per part (Melody first; ties merged), transport tempo/time signature with
+   `TempoAutomation`/`TimeSignatureAutomation` for changes, and arrangement cue markers for
+   pages, sections, chords, dynamics, tempo changes, slurs, ties and repeats. Lyrics, key,
+   instruments, articulations and observations go into the master track / metadata comments.
+5. **Reveal output** opens the generated `.dawproject` in Finder; open it in Bitwig Studio with
+   File → Open (or double-click).
+
+Environment preloads for the UI: `SCORETODAW_PAGES` (colon-separated paths), `SCORETODAW_OUT`,
+`SCORETODAW_MODEL`, `SCORETODAW_URL`.
+
+Headless equivalent (same prompt, parser and project builder):
+
+```sh
+blood run --release scoretodaw.cli.main -- --out ~/Downloads/mary-did-you-know.dawproject \
+  ~/Downloads/mary-did-you-know-page-1.jpg ... ~/Downloads/mary-did-you-know-page-5.jpg
+# flags: --out FILE --model NAME --url URL
+```
+
+The model must support vision; Ollama cloud models need a logged-in local Ollama server. The
+DAWproject XML is validated in tests against the official `Project.xsd` / `MetaData.xsd`
+(`xmllint`) from `/Users/glenn/src/github.com/bitwig/dawproject`.
 
 ## SoundMatch
 
@@ -111,12 +159,15 @@ buttons instead.
 
 ## Icons and app bundles
 
-- `assets/icons/SoundMatch.icns`, `assets/icons/CLAPHarness.icns` (+ `_1024.png` masters) are
-  generated by `python3 tools/make_icons.py` (Pillow + numpy + `iconutil`).
-- `tools/package_apps.sh [soundmatch-binary] [clap-harness-binary]` creates `SoundMatch.app` and
-  `CLAP Harness.app` (Info.plist, `AppIcon.icns`, PkgInfo, plus `Contents/Resources/` copies of
-  `src/synth.blood` and the CLAP headers for SoundMatch), refreshes Launch Services and touches
-  the bundles. `tools/build_apps.sh` builds both binaries and calls it.
+- `assets/icons/SoundMatch.icns`, `assets/icons/CLAPHarness.icns`, `assets/icons/ScoreToDAW.icns`
+  (+ `_1024.png` masters; ScoreToDAW is a smiling beamed eighth-note pair on a warm
+  pink-coral-amber plate) are generated by `python3 tools/make_icons.py` (Pillow + numpy +
+  `iconutil`).
+- `tools/package_apps.sh [soundmatch-binary] [clap-harness-binary] [scoretodaw-binary]` creates
+  `SoundMatch.app`, `CLAP Harness.app` and `ScoreToDAW.app` (Info.plist, `AppIcon.icns`,
+  PkgInfo, plus `Contents/Resources/` copies of `src/synth.blood` and the CLAP headers for
+  SoundMatch), refreshes Launch Services and touches the bundles. `tools/build_apps.sh` builds
+  all three binaries and calls it.
 - `.app` bundles and loose binaries are build outputs (gitignored).
 
 ## Requirements
@@ -170,10 +221,11 @@ tools/validate_plugin.sh /tmp/out/SoundMatch-pluck-wav.source/dist/SoundMatch-pl
 ## Tests
 
 ```sh
-blood test -k soundmatch     # 19 tests: synth, WAV I/O, features, optimizer, codegen, pipeline
+blood test -k soundmatch     # 22 tests: synth, WAV I/O, features, optimizer, codegen, pipeline
 blood test -k clap_harness   # 2 tests: keyboard/note helpers, path/text helpers
+blood test -k scoretodaw     # 5 tests: escaping, time sigs/pitches, JSON decode, XSD-valid DAWproject, pages
 blood check
-blood lint src harness
+blood lint src harness scoretodaw
 ```
 
 The codegen/pipeline tests write a plugin project to a temp dir, run `blood build` on it, and
@@ -194,6 +246,14 @@ src/                     SoundMatch app (Blood)
   train_cli.blood        headless trainer
   export_demo.blood      demo exporter for a fixed patch
   profile.blood          reward probe / micro-benchmark
+scoretodaw/              ScoreToDAW app (Blood UI, Ollama client, DAWproject builder, CLI)
+  package.blood
+  main.blood             page browser, verification, analysis progress, report UI
+  cli.blood              headless verification + Ollama + export pipeline
+  ollama.blood           PageAnalysis JSON schema, prompt, request builder, response parsing
+  project.blood          DAWproject 1.0 project.xml/metadata.xml builder + report
+  pages.blood            PNG/JPG validation, page hints, order verification, output naming
+  analysis_tests.blood
 harness/                 CLAP Harness app (Blood UI + C host engine)
   package.blood
   main.blood             plugin browser, knob grid, keyboard, state/audio controls

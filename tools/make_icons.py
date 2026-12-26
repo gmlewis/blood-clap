@@ -298,6 +298,109 @@ def harness_icon():
     return clipped
 
 
+
+def scoretodaw_icon():
+    """Cute beamed eighth-note pair with a smiling face on a warm pink-coral-amber plate."""
+    bg = linear_gradient((S, S), (255, 104, 134, 255), (255, 158, 112, 255), (255, 211, 110, 255), angle_deg=135.0)
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
+    dist = np.sqrt((xx - S * 0.32) ** 2 + (yy - S * 0.24) ** 2)
+    glow = np.clip(1.0 - dist / (S * 0.62), 0.0, 1.0) ** 2.2
+    arr = np.array(bg, dtype=np.float32)
+    arr[..., 0] = np.clip(arr[..., 0] + glow * 10, 0, 255)
+    arr[..., 1] = np.clip(arr[..., 1] + glow * 55, 0, 255)
+    arr[..., 2] = np.clip(arr[..., 2] + glow * 80, 0, 255)
+    bg = Image.fromarray(arr.astype(np.uint8), "RGBA")
+    img, mask = base_plate(bg)
+
+    # Soft white halo behind the note.
+    halo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    dh = ImageDraw.Draw(halo)
+    dh.ellipse((S * 0.5 - 430 * K, S * 0.52 - 430 * K, S * 0.5 + 430 * K, S * 0.52 + 430 * K), fill=(255, 255, 255, 46))
+    halo = halo.filter(ImageFilter.GaussianBlur(30 * K))
+    img = Image.alpha_composite(img, halo)
+
+    # Five wavy staff lines in low alpha behind the note.
+    staff = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ds = ImageDraw.Draw(staff)
+    for li in range(5):
+        base_y = S * 0.52 + (li - 2) * 62 * K
+        pts = []
+        for px in range(0, 241):
+            x = S * 0.16 + (S * 0.68) * px / 240.0
+            y = base_y - 0.10 * (x - S * 0.5) + 22 * K * math.sin((x / S) * math.pi * 2.2)
+            pts.append((x, y))
+        ds.line(pts, fill=(255, 255, 255, 58), width=int(11 * K), joint="curve")
+    img = Image.alpha_composite(img, staff)
+
+    # Note drawn upright on its own layer, then rotated slightly for playfulness.
+    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    cream = (255, 250, 240, 255)
+    shade = (255, 226, 196, 255)
+    face = (91, 35, 51, 255)
+    blush = (255, 143, 163, 190)
+
+    # Geometry in 1024-space (scaled by K): two plump noteheads, two stems, a thick beam.
+    left_head = (348.0 * K, 704.0 * K, 106.0 * K, 80.0 * K)
+    right_head = (688.0 * K, 660.0 * K, 106.0 * K, 80.0 * K)
+    stem_w = 58.0 * K
+    d.rounded_rectangle((414.0 * K, 322.0 * K, 414.0 * K + stem_w, 704.0 * K), radius=stem_w / 2, fill=cream)
+    d.rounded_rectangle((754.0 * K, 278.0 * K, 754.0 * K + stem_w, 660.0 * K), radius=stem_w / 2, fill=cream)
+    thick_line(d, (443.0 * K, 352.0 * K), (783.0 * K, 308.0 * K), 86.0 * K, cream)
+    thick_line(d, (443.0 * K, 374.0 * K), (783.0 * K, 330.0 * K), 10.0 * K, shade)
+
+    for (cx, cy, rx, ry) in (left_head, right_head):
+        # soft shadow behind the notehead
+        d.ellipse((cx - rx + 7 * K, cy - ry + 11 * K, cx + rx + 7 * K, cy + ry + 11 * K), fill=(150, 50, 60, 64))
+        d.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=cream)
+        # light lower shading arc
+        d.arc((cx - rx + 8 * K, cy - ry + 8 * K, cx + rx - 8 * K, cy + ry - 8 * K), start=20, end=160, fill=shade, width=int(9 * K))
+        # cute face: eyes with highlights, blush cheeks, tiny smile
+        ex = rx * 0.34
+        ey = -ry * 0.12
+        ew = rx * 0.095
+        eh = ry * 0.17
+        for dx in (-ex, ex):
+            d.ellipse((cx + dx - ew, cy + ey - eh, cx + dx + ew, cy + ey + eh), fill=face)
+            d.ellipse((cx + dx - ew * 0.25, cy + ey - eh * 0.65, cx + dx + ew * 0.35, cy + ey - eh * 0.05), fill=(255, 255, 255, 230))
+        for dx in (-ex * 1.72, ex * 1.72):
+            by = cy + ry * 0.26
+            d.ellipse((cx + dx - rx * 0.16, by - ry * 0.10, cx + dx + rx * 0.16, by + ry * 0.10), fill=blush)
+        d.arc((cx - rx * 0.22, cy + ry * 0.06, cx + rx * 0.22, cy + ry * 0.46), start=25, end=155, fill=face, width=int(7 * K))
+
+    # Rotate the note layer around the image centre for a playful tilt.
+    layer = layer.rotate(-8.0, resample=Image.BICUBIC, center=(S * 0.5, S * 0.5))
+
+    # Soft drop shadow of the rotated note.
+    shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    shadow.paste(layer, (0, int(16 * K)), layer.split()[3])
+    arrs = np.array(shadow, dtype=np.float32)
+    arrs[..., :3] = np.array([120, 35, 55], dtype=np.float32)
+    arrs[..., 3] = np.clip(arrs[..., 3] * 0.45, 0, 255)
+    shadow = Image.fromarray(arrs.astype(np.uint8), "RGBA").filter(ImageFilter.GaussianBlur(14 * K))
+    img = Image.alpha_composite(img, shadow)
+    img = Image.alpha_composite(img, layer)
+
+    # Sparkles around the note.
+    sp = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    dsp = ImageDraw.Draw(sp)
+    sparkle(dsp, 300 * K, 300 * K, 58 * K, (255, 255, 255, 235))
+    sparkle(dsp, 840 * K, 270 * K, 62 * K, (255, 246, 170, 255))
+    sparkle(dsp, 892 * K, 362 * K, 26 * K, (255, 255, 255, 220))
+    sparkle(dsp, 205 * K, 790 * K, 30 * K, (255, 255, 255, 210))
+    sparkle(dsp, 880 * K, 640 * K, 24 * K, (255, 255, 255, 210))
+    # Tiny heart.
+    hx, hy, hr = 856 * K, 790 * K, 44 * K
+    dsp.ellipse((hx - hr, hy - hr, hx, hy + hr * 0.2), fill=(255, 255, 255, 220))
+    dsp.ellipse((hx, hy - hr, hx + hr, hy + hr * 0.2), fill=(255, 255, 255, 220))
+    dsp.polygon([(hx - hr * 0.95, hy - hr * 0.05), (hx + hr * 0.95, hy - hr * 0.05), (hx, hy + hr * 1.05)], fill=(255, 255, 255, 220))
+    img = Image.alpha_composite(img, sp)
+
+    clipped = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    clipped.paste(img, (0, 0), mask)
+    return clipped
+
+
 def write_iconset(master, name):
     out_icns = os.path.join(OUT, name + ".icns")
     master.resize((1024, 1024), Image.LANCZOS).save(os.path.join(OUT, name + "_1024.png"))
@@ -317,3 +420,4 @@ def write_iconset(master, name):
 if __name__ == "__main__":
     write_iconset(soundmatch_icon(), "SoundMatch")
     write_iconset(harness_icon(), "CLAPHarness")
+    write_iconset(scoretodaw_icon(), "ScoreToDAW")

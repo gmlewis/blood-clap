@@ -1,0 +1,1025 @@
+/// Turns per-page vision-model analyses into a standard DAWproject 1.0 project.
+///
+/// The generated `project.xml` follows the schema at bitwig/dawproject (Project.xsd): master
+/// track + one note track per transcribed part, clips with notes in quarter-note beats, tempo
+/// and time-signature transport parameters (plus their automation timelines for changes), and
+/// arrangement cue markers for pages, sections, chords, dynamics, tempo changes, slurs, ties and
+/// repeats. `metadata.xml` carries title/composer/comment.
+namespace scoretodaw.project
+
+@derive(Copy)
+pub struct Sig {
+    pub num: u64
+    pub den: u64
+}
+
+@derive(Copy)
+struct NoteOut {
+    time: f64
+    dur: f64
+    key: i64
+    vel: f64
+}
+
+@derive(Copy)
+struct SortNote {
+    time: f64
+    dur: f64
+    key: i64
+    tie: bool
+    vel: f64
+}
+
+struct NoteRec {
+    part: str
+    time: f64
+    dur: f64
+    key: i64
+    tie: bool
+    vel: f64
+}
+
+struct PartOut {
+    name: str
+    color: str
+    notes: Vec<NoteOut>
+}
+
+struct MarkerRec {
+    time: f64
+    name: str
+    comment: str
+    color: str
+}
+
+@derive(Copy)
+struct TempoRec {
+    time: f64
+    bpm: f64
+}
+
+@derive(Copy)
+struct SigRec {
+    measure: u64
+    sig: Sig
+}
+
+@derive(Copy)
+struct SigPointRec {
+    time: f64
+    sig: Sig
+}
+
+@derive(Copy)
+struct Ids {
+    next: u64 = 0u64
+}
+
+fn Ids.new_id(mut ids: Ids) -> str {
+    let s = "id${ids.next}"
+    ids.next += 1u64
+    s
+}
+
+pub struct BuiltProject {
+    pub project_xml: str
+    pub metadata_xml: str
+    pub report: str
+    pub title: str
+    pub total_beats: f64
+    pub note_count: u64
+    pub marker_count: u64
+    pub parts: Vec<str>
+}
+
+const TRACK_COLORS: [str; 8] = ["#a2eabf", "#93c5fd", "#f9a8d4", "#fcd34d", "#c4b5fd", "#86efac", "#fdba74", "#67e8f9"]
+
+fn fmt_dec(x: f64, decimals: u64) -> str {
+    if !std.f64.is_finite(x) { return "0.0" }
+    std.text.fmt_f64_fixed(x, decimals)
+}
+
+pub fn xml_escape(s: str) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let special = b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' || b < 32u8
+        if special {
+            if i > start { out.push(s[start..i]) }
+            if b == '&' {
+                out.push("&amp;")
+            } else if b == '<' {
+                out.push("&lt;")
+            } else if b == '>' {
+                out.push("&gt;")
+            } else if b == '"' {
+                out.push("&quot;")
+            } else if b == '\'' {
+                out.push("&apos;")
+            } else {
+                out.push(" ")
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < s.len() { out.push(s[start..]) }
+    out
+}
+
+fn join_items(items: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(sep) }
+        out.push(items[i])
+    }
+    out
+}
+
+/// Parses a time signature out of text like "Common time (C, 4/4)", "3/4", "Cut time (2/2)".
+pub fn parse_time_signature(text: str) -> Option<Sig> {
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= '0' && b <= '9' {
+            let a0 = i
+            while i < text.len() {
+                let c = text.byte(i)
+                if c < '0' || c > '9' { break }
+                i += 1u64
+            }
+            if i < text.len() && text.byte(i) == '/' {
+                let num = std.num.parse_u64(text[a0..i]) ?? 0u64
+                let s0 = i + 1u64
+                let j = s0
+                while j < text.len() {
+                    let c = text.byte(j)
+                    if c < '0' || c > '9' { break }
+                    j += 1u64
+                }
+                if j > s0 {
+                    let den = std.num.parse_u64(text[s0..j]) ?? 0u64
+                    if num >= 1u64 && num <= 32u64 && den >= 1u64 && den <= 32u64 {
+                        return .Some(Sig { num, den })
+                    }
+                }
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    let l = std.text.lower(text)
+    if l.contains("cut") { return .Some(Sig { num: 2u64, den: 2u64 }) }
+    if l.contains("common") { return .Some(Sig { num: 4u64, den: 4u64 }) }
+    .None
+}
+
+/// Parses scientific pitch notation ("C4", "F#5", "Bb4") to a MIDI key, or -1 if invalid.
+pub fn parse_pitch(pitch: str) -> i64 {
+    let t = std.text.lower(pitch.trim())
+    if t.len() < 2u64 { return -1i64 }
+    let letter = t.byte(0)
+    let base: i64 = -1i64
+    if letter == 'c' {
+        base = 0i64
+    } else if letter == 'd' {
+        base = 2i64
+    } else if letter == 'e' {
+        base = 4i64
+    } else if letter == 'f' {
+        base = 5i64
+    } else if letter == 'g' {
+        base = 7i64
+    } else if letter == 'a' {
+        base = 9i64
+    } else if letter == 'b' {
+        base = 11i64
+    }
+    if base < 0i64 { return -1i64 }
+    let acc: i64 = 0i64
+    let i = 1u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == '#' || b == 's' {
+            acc += 1i64
+            i += 1u64
+        } else if b == 'b' || b == 'f' {
+            acc -= 1i64
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if i >= t.len() { return -1i64 }
+    let neg = false
+    if t.byte(i) == '-' {
+        neg = true
+        i += 1u64
+    }
+    let d0 = i
+    while i < t.len() {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { break }
+        i += 1u64
+    }
+    if i == d0 { return -1i64 }
+    let oct = std.num.parse_u64(t[d0..i]) ?? 999u64
+    if oct > 9u64 { return -1i64 }
+    let midi = if neg {
+        (0i64 - oct.to_i64() + 1i64) * 12i64 + base + acc
+    } else {
+        (oct.to_i64() + 1i64) * 12i64 + base + acc
+    }
+    if midi < 0i64 || midi > 127i64 { return -1i64 }
+    midi
+}
+
+/// Canonical track/part name for a model-provided part string.
+pub fn normalize_part(part: str) -> str {
+    let t = part.trim()
+    if t.is_empty() { return "Melody" }
+    let l = std.text.lower(t)
+    if l.contains("melody") || l.contains("voice") || l.contains("vocal") || l.contains("lead") { return "Melody" }
+    if l.contains("piano") {
+        if l.contains("lh") || l.contains("left") || l.contains("bass") { return "Piano LH" }
+        if l.contains("rh") || l.contains("right") || l.contains("treble") { return "Piano RH" }
+        return "Piano"
+    }
+    if l.contains("bass") { return "Bass" }
+    if l.contains("guitar") { return "Guitar" }
+    t.clone()
+}
+
+fn m_to_u64(v: f64, shift: u64) -> u64 {
+    if !std.f64.is_finite(v) || v < 1.0 { return 1u64 + shift }
+    let m = std.f64.round(v).to_u64()
+    let m = if m < 1u64 { 1u64 } else { m }
+    m + shift
+}
+
+/// Time of (measure, beat) in absolute quarter-note beats given measure start table `starts`.
+fn mtime(starts: [f64], total_measures: u64, measure_raw: f64, beat_raw: f64) -> f64 {
+    let m = m_to_u64(measure_raw, 0u64)
+    let t = if m <= total_measures { starts[m] } else { starts[total_measures + 1u64] }
+    let b = if std.f64.is_finite(beat_raw) && beat_raw > 0.0 { beat_raw } else { 0.0 }
+    let out = t + b
+    if out < 0.0 { 0.0 } else { out }
+}
+
+/// Extracts the first number after the word "measure" (case-insensitive), e.g. 4 from
+/// "Measure 4 is the first ending...", or 0.
+fn measure_hint(text: str) -> u64 {
+    let l = std.text.lower(text)
+    let at = try { l.find("measure")? } catch { NotFound { .. } => return 0u64 }
+    let i = at + 7u64
+    while i < l.len() {
+        let b = l.byte(i)
+        if b >= '0' && b <= '9' {
+            let s0 = i
+            while i < l.len() {
+                let c = l.byte(i)
+                if c < '0' || c > '9' { break }
+                i += 1u64
+            }
+            return std.num.parse_u64(l[s0..i]) ?? 0u64
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+fn page_raw_span(a: scoretodaw.ollama.PageAnalysis) -> (u64, u64) {
+    let mn = 0u64
+    let mx = 0u64
+    let any = false
+    for n in a.notes {
+        let m = m_to_u64(n.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    for c in a.chords {
+        let m = m_to_u64(c.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    for d in a.dynamics {
+        let m = m_to_u64(d.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    for tc in a.tempo_changes {
+        let m = m_to_u64(tc.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    for ts in a.time_signature_changes {
+        let m = m_to_u64(ts.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    for sec in a.form_sections {
+        let m = m_to_u64(sec.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    for sl in a.slurs {
+        let m0 = m_to_u64(sl.measure_start, 0u64)
+        let m1 = m_to_u64(sl.measure_end, 0u64)
+        if !any || m0 < mn { mn = m0 }
+        if m1 > mx { mx = m1 }
+        any = true
+    }
+    for tie in a.ties {
+        let m = m_to_u64(tie.measure, 0u64)
+        if !any || m < mn { mn = m }
+        if m > mx { mx = m }
+        any = true
+    }
+    if !any { (0u64, 0u64) } else { (mn, mx) }
+}
+
+fn sort_sig_changes(move xs: Vec<SigRec>) -> Vec<SigRec> {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64].measure > key.measure {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+    xs
+}
+
+fn sort_tempos(move xs: Vec<TempoRec>) -> Vec<TempoRec> {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64].time > key.time {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+    xs
+}
+
+fn sort_markers(move xs: Vec<MarkerRec>) -> Vec<MarkerRec> {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && xs[j - 1u64].time > xs[j].time {
+            let tmp = xs[j].time
+            xs[j].time = xs[j - 1u64].time
+            xs[j - 1u64].time = tmp
+            let tn = xs[j].name.clone()
+            xs[j].name = xs[j - 1u64].name.clone()
+            xs[j - 1u64].name = tn
+            let tc = xs[j].comment.clone()
+            xs[j].comment = xs[j - 1u64].comment.clone()
+            xs[j - 1u64].comment = tc
+            let tcol = xs[j].color.clone()
+            xs[j].color = xs[j - 1u64].color.clone()
+            xs[j - 1u64].color = tcol
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    xs
+}
+
+fn sort_sig_points(move xs: Vec<SigPointRec>) -> Vec<SigPointRec> {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64].time > key.time {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+    xs
+}
+
+fn sort_sort_notes(move xs: Vec<SortNote>) -> Vec<SortNote> {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let key = xs[i]
+        let j = i
+        while j > 0u64 && (xs[j - 1u64].time > key.time || (xs[j - 1u64].time == key.time && xs[j - 1u64].key > key.key)) {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+    xs
+}
+
+/// Builds the DAWproject XML strings and a human-readable report from per-page analyses.
+pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [str], fallback_title: str) -> BuiltProject {
+    let page_count = analyses.len()
+
+    // ---- Global metadata ----
+    let title = fallback_title.clone()
+    let composer = ""
+    let key_sig = ""
+    let time_sig_text = ""
+    let tempo_marking = ""
+    let tempo_bpm: Option<f64> = .None
+    let instruments: Vec<str> = Vec.new()
+    let lyrics: Vec<str> = Vec.new()
+    let other_obs: Vec<str> = Vec.new()
+    let articulations: Vec<str> = Vec.new()
+    let repeats_all: Vec<str> = Vec.new()
+    for a in analyses {
+        if title == fallback_title && !a.song_title.trim().is_empty() { title = a.song_title.trim().clone() }
+        if composer.is_empty() && !a.composer.trim().is_empty() { composer = a.composer.trim().clone() }
+        if key_sig.is_empty() && !a.key_signature.trim().is_empty() { key_sig = a.key_signature.trim().clone() }
+        if time_sig_text.is_empty() && !a.time_signature.trim().is_empty() { time_sig_text = a.time_signature.trim().clone() }
+        if tempo_marking.is_empty() && !a.tempo_marking.trim().is_empty() { tempo_marking = a.tempo_marking.trim().clone() }
+        if tempo_bpm is .None {
+            if a.tempo_bpm is .Some(v) {
+                if std.f64.is_finite(v) && v >= 20.0 && v <= 400.0 { tempo_bpm = .Some(v) }
+            }
+        }
+        for ins in a.instruments {
+            let x = ins.trim()
+            if !x.is_empty() {
+                let dup = for existing in instruments { if existing == x { break true } } else { false }
+                if !dup { instruments.push(x.clone()) }
+            }
+        }
+        for ly in a.lyrics {
+            let x = ly.trim()
+            if !x.is_empty() { lyrics.push(x.clone()) }
+        }
+        for ob in a.other_observations {
+            let x = ob.trim()
+            if !x.is_empty() { other_obs.push(x.clone()) }
+        }
+        for ar in a.articulations {
+            let x = ar.trim()
+            if !x.is_empty() { articulations.push(x.clone()) }
+        }
+        for rp in a.repeats {
+            let x = rp.trim()
+            if !x.is_empty() { repeats_all.push(x.clone()) }
+        }
+    }
+    let fallback_bpm = scoretodaw.ollama.estimate_tempo_bpm(tempo_marking, 84.0)
+    let base_bpm = match tempo_bpm {
+        .Some(v) => v,
+        .None => fallback_bpm,
+    }
+
+    // ---- Page measure spans, numbering shifts and time-signature map ----
+    let shifts: Vec<u64> = Vec.with_capacity(page_count)
+    let measures_before: Vec<u64> = Vec.with_capacity(page_count)
+    let page_measures: Vec<u64> = Vec.with_capacity(page_count)
+    let measures_so_far = 0u64
+    let initial_sig = Sig { num: 4u64, den: 4u64 }
+    let sig_found = false
+    let sig_changes: Vec<SigRec> = Vec.new()
+    for a in analyses {
+        let span = page_raw_span(a)
+        let mpp_raw = match a.measures_on_page {
+            .Some(v) => if v >= 1.0 && std.f64.is_finite(v) { std.f64.round(v).to_u64() } else { 0u64 },
+            .None => 0u64,
+        }
+        let mpp = if mpp_raw > 0u64 { mpp_raw } else if span.1 > 0u64 { span.1 } else { 4u64 }
+        let shift = if measures_so_far > 0u64 && span.0 >= 1u64 && span.1 > 0u64 && span.0 <= 2u64 && span.1 <= measures_so_far + mpp {
+            measures_so_far
+        } else {
+            0u64
+        }
+        if !sig_found {
+            if parse_time_signature(a.time_signature) is .Some(s) {
+                initial_sig = s
+                sig_found = true
+            }
+        }
+        for ts in a.time_signature_changes {
+            if parse_time_signature(ts.signature) is .Some(s) {
+                let m = m_to_u64(ts.measure, shift)
+                sig_changes.push(SigRec { measure: m, sig: s })
+            }
+        }
+        shifts.push(shift)
+        measures_before.push(measures_so_far)
+        page_measures.push(mpp)
+        measures_so_far += mpp
+    }
+    sig_changes = sort_sig_changes(move sig_changes)
+
+    let max_abs_measure = measures_so_far
+    for i in 0..page_count {
+        let span = page_raw_span(analyses[i])
+        if span.1 > 0u64 {
+            let m = span.1 + shifts[i]
+            if m > max_abs_measure { max_abs_measure = m }
+        }
+    }
+    let total_measures = if max_abs_measure < 1u64 { 1u64 } else { max_abs_measure }
+
+    // Measure start beats table (index 1..=total_measures; index total_measures+1 is the end).
+    let starts: Vec<f64> = Vec.filled(total_measures + 2u64, 0.0)
+    let cur_sig = initial_sig
+    let ci = 0u64
+    let acc_beats = 0.0f64
+    for m in 1..=(total_measures + 1u64) {
+        while ci < sig_changes.len() && sig_changes[ci].measure == m {
+            cur_sig = sig_changes[ci].sig
+            ci += 1u64
+        }
+        starts[m] = acc_beats
+        acc_beats += 4.0 * cur_sig.num.to_f64() / cur_sig.den.to_f64()
+    }
+    let effective_initial = initial_sig
+    for sc in sig_changes {
+        if sc.measure == 1u64 { effective_initial = sc.sig }
+    }
+
+    // ---- Markers, notes, tempo points ----
+    let markers: Vec<MarkerRec> = Vec.new()
+    let tempos: Vec<TempoRec> = Vec.new()
+    tempos.push(TempoRec { time: 0.0, bpm: base_bpm })
+    let notes: Vec<NoteRec> = Vec.new()
+    let part_order: Vec<str> = Vec.new()
+    let sig_points: Vec<SigPointRec> = Vec.new()
+    sig_points.push(SigPointRec { time: 0.0, sig: effective_initial })
+    let current_bpm_est = base_bpm
+    let chord_count = 0u64
+    let dynamic_count = 0u64
+    let tempo_change_count = 0u64
+    let ts_change_count = 0u64
+    let slur_count = 0u64
+    let tie_count = 0u64
+    let section_count = 0u64
+
+    for i in 0..page_count {
+        let a = analyses[i]
+        let shift = shifts[i]
+        let start_m = measures_before[i] + 1u64
+        let end_m = measures_before[i] + page_measures[i]
+        let page_start_beat = starts[std.num.min(start_m, total_measures + 1u64)]
+        let pn = match a.page_number {
+            .Some(v) => if v >= 1.0 { " (printed p. ${std.f64.round(v).to_u64()})" } else { "" },
+            .None => "",
+        }
+        let file_name = if i < page_names.len() { page_names[i] } else { "" }
+        markers.push(MarkerRec {
+            time: page_start_beat
+            name: "Page ${i + 1u64}$pn"
+            comment: "File: $file_name — measures $start_m..$end_m"
+            color: "#64748b"
+        })
+
+        for sec in a.form_sections {
+            let nm = sec.name.trim()
+            if !nm.is_empty() {
+                let m = m_to_u64(sec.measure, shift)
+                let t = starts[std.num.min(m, total_measures + 1u64)]
+                markers.push(MarkerRec {
+                    time: t
+                    name: "Section: ${nm.clone()}"
+                    comment: "Measure ${m}"
+                    color: "#22c55e"
+                })
+                section_count += 1u64
+            }
+        }
+
+        for ch in a.chords {
+            let sym = ch.symbol.trim()
+            if !sym.is_empty() {
+                let m = m_to_u64(ch.measure, shift)
+                let t = mtime(starts.view_of(), total_measures, m.to_f64(), ch.beat)
+                markers.push(MarkerRec {
+                    time: t
+                    name: "Chord: ${sym.clone()}"
+                    comment: "Measure ${m} beat ${fmt_dec(ch.beat, 2u64)}"
+                    color: "#f59e0b"
+                })
+                chord_count += 1u64
+            }
+        }
+
+        for dy in a.dynamics {
+            let mk = dy.marking.trim()
+            if !mk.is_empty() {
+                let m = m_to_u64(dy.measure, shift)
+                let t = mtime(starts.view_of(), total_measures, m.to_f64(), dy.beat)
+                markers.push(MarkerRec {
+                    time: t
+                    name: "Dynamic: ${mk.clone()}"
+                    comment: "Measure ${m} beat ${fmt_dec(dy.beat, 2u64)}"
+                    color: "#38bdf8"
+                })
+                dynamic_count += 1u64
+            }
+        }
+
+        for tc in a.tempo_changes {
+            let m = m_to_u64(tc.measure, shift)
+            let t = mtime(starts.view_of(), total_measures, m.to_f64(), tc.beat)
+            let bpm = match tc.bpm {
+                .Some(v) => if v >= 20.0 && v <= 400.0 && std.f64.is_finite(v) { v } else { scoretodaw.ollama.change_tempo_bpm(tc.marking, current_bpm_est) },
+                .None => scoretodaw.ollama.change_tempo_bpm(tc.marking, current_bpm_est),
+            }
+            current_bpm_est = bpm
+            tempos.push(TempoRec { time: t, bpm })
+            let mk_raw = tc.marking.trim()
+            let mk = if mk_raw.is_empty() { "Tempo change" } else { mk_raw.clone() }
+            markers.push(MarkerRec {
+                time: t
+                name: "Tempo: $mk"
+                comment: "Measure ${m} beat ${fmt_dec(tc.beat, 2u64)} → ${fmt_dec(bpm, 1u64)} BPM"
+                color: "#ef4444"
+            })
+            tempo_change_count += 1u64
+        }
+
+        for ts in a.time_signature_changes {
+            if parse_time_signature(ts.signature) is .Some(s) {
+                let m = m_to_u64(ts.measure, shift)
+                let t = starts[std.num.min(m, total_measures + 1u64)]
+                let sg = ts.signature.trim()
+                if !sg.is_empty() {
+                    markers.push(MarkerRec {
+                        time: t
+                        name: "Time signature: ${sg.clone()}"
+                        comment: "Measure ${m} → ${s.num}/${s.den}"
+                        color: "#a3e635"
+                    })
+                }
+                sig_points.push(SigPointRec { time: t, sig: s })
+                ts_change_count += 1u64
+            }
+        }
+
+        for sl in a.slurs {
+            let m0 = m_to_u64(sl.measure_start, shift)
+            let m1 = m_to_u64(sl.measure_end, shift)
+            let t = starts[std.num.min(m0, total_measures + 1u64)]
+            let desc = sl.description.trim()
+            markers.push(MarkerRec {
+                time: t
+                name: "Slur: m.${m0}–${m1}"
+                comment: if desc.is_empty() { "Slur from measure ${m0} to ${m1}" } else { desc.clone() }
+                color: "#a78bfa"
+            })
+            slur_count += 1u64
+        }
+
+        for tie in a.ties {
+            let m = m_to_u64(tie.measure, shift)
+            let t = starts[std.num.min(m, total_measures + 1u64)]
+            let desc = tie.description.trim()
+            markers.push(MarkerRec {
+                time: t
+                name: "Tie (m.${m})"
+                comment: if desc.is_empty() { "Tied notes around measure ${m}" } else { desc.clone() }
+                color: "#c084fc"
+            })
+            tie_count += 1u64
+        }
+
+        for rp in a.repeats {
+            let txt = rp.trim()
+            if !txt.is_empty() {
+                let hint = measure_hint(txt)
+                let m = if hint >= 1u64 { m_to_u64(hint.to_f64(), shift) } else { 1u64 + shift }
+                let t = starts[std.num.min(m, total_measures + 1u64)]
+                let nm = if txt.len() > 60u64 { txt[0..txt.floor_char_boundary(60u64)].clone() } else { txt.clone() }
+                markers.push(MarkerRec {
+                    time: t
+                    name: "Repeat: $nm"
+                    comment: txt.clone()
+                    color: "#f43f5e"
+                })
+            }
+        }
+
+        for n in a.notes {
+            let part = normalize_part(n.part)
+            let m = m_to_u64(n.measure, shift)
+            let t = mtime(starts.view_of(), total_measures, m.to_f64(), n.beat)
+            let dur = if std.f64.is_finite(n.duration_beats) && n.duration_beats > 0.0 { n.duration_beats } else { 0.5 }
+            let key: i64 = -1i64
+            if std.f64.is_finite(n.midi) && n.midi >= 0.0 && n.midi <= 127.0 {
+                key = std.f64.round(n.midi).to_i64()
+            }
+            if key < 0i64 { key = parse_pitch(n.pitch) }
+            if key >= 0i64 && key <= 127i64 {
+                let dup = for existing in part_order { if existing == part { break true } } else { false }
+                if !dup { part_order.push(part.clone()) }
+                notes.push(NoteRec { part, time: t, dur, key, tie: n.tie, vel: 0.8 })
+            }
+        }
+    }
+
+    // ---- Parts: Melody first, merge ties, sort notes ----
+    let melody_present = for p in part_order { if p == "Melody" { break true } } else { false }
+    let ordered_parts: Vec<str> = Vec.new()
+    if melody_present { ordered_parts.push("Melody") }
+    for p in part_order { if p != "Melody" { ordered_parts.push(p.clone()) } }
+    if ordered_parts.is_empty() { ordered_parts.push("Melody") }
+
+    let parts_out: Vec<PartOut> = Vec.new()
+    let note_total = 0u64
+    let max_note_end = 0.0f64
+    for pi in 0..ordered_parts.len() {
+        let pname = ordered_parts[pi].clone()
+        let part_raw: Vec<SortNote> = Vec.new()
+        for n in notes {
+            if n.part == pname {
+                part_raw.push(SortNote { time: n.time, dur: n.dur, key: n.key, tie: n.tie, vel: n.vel })
+            }
+        }
+        let sorted_recs = sort_sort_notes(move part_raw)
+        let out_notes: Vec<NoteOut> = Vec.new()
+        let ri = 0u64
+        while ri < sorted_recs.len() {
+            let nr = sorted_recs[ri]
+            let merged_now = false
+            if nr.tie && out_notes.len() > 0u64 {
+                let li = out_notes.len() - 1u64
+                let prev_end = out_notes[li].time + out_notes[li].dur
+                if out_notes[li].key == nr.key && std.f64.abs(prev_end - nr.time) < 0.09 {
+                    out_notes[li].dur = out_notes[li].dur + nr.dur
+                    merged_now = true
+                }
+            }
+            if !merged_now {
+                out_notes.push(NoteOut { time: nr.time, dur: nr.dur, key: nr.key, vel: nr.vel })
+            }
+            ri += 1u64
+        }
+        for o in out_notes {
+            note_total += 1u64
+            let e = o.time + o.dur
+            if e > max_note_end { max_note_end = e }
+        }
+        let color = TRACK_COLORS[pi % 8u64].clone()
+        parts_out.push(PartOut { name: pname, color, notes: out_notes })
+    }
+
+    let markers_sorted = sort_markers(move markers)
+    let marker_count = markers_sorted.len()
+    let tempos_sorted = sort_tempos(move tempos)
+    let tempo_points: Vec<TempoRec> = Vec.new()
+    for i in 0..tempos_sorted.len() {
+        if i + 1u64 < tempos_sorted.len() && tempos_sorted[i + 1u64].time == tempos_sorted[i].time { continue }
+        tempo_points.push(tempos_sorted[i])
+    }
+    if tempo_points.is_empty() {
+        tempo_points.push(TempoRec { time: 0.0, bpm: base_bpm })
+    } else if tempo_points[0].time > 0.0001 {
+        let tmp: Vec<TempoRec> = Vec.new()
+        tmp.push(TempoRec { time: 0.0, bpm: base_bpm })
+        for p in tempo_points { tmp.push(p) }
+        tempo_points.clear()
+        for p in tmp { tempo_points.push(p) }
+    }
+    let sig_points_sorted = sort_sig_points(move sig_points)
+    let sig_points_final: Vec<SigPointRec> = Vec.new()
+    for i in 0..sig_points_sorted.len() {
+        if i + 1u64 < sig_points_sorted.len() && sig_points_sorted[i + 1u64].time == sig_points_sorted[i].time { continue }
+        sig_points_final.push(sig_points_sorted[i])
+    }
+
+    let total_beats = starts[total_measures + 1u64]
+    if max_note_end > total_beats { total_beats = max_note_end }
+    for mk in markers_sorted {
+        if mk.time > total_beats { total_beats = mk.time + 0.01 }
+    }
+    if total_beats < 4.0 { total_beats = 4.0 }
+
+    // ---- XML: project.xml ----
+    let ids = Ids {}
+    let id_tempo = ids.new_id()
+    let id_tsig = ids.new_id()
+    let master_track_id = ids.new_id()
+    let master_chan_id = ids.new_id()
+    let master_mute_id = ids.new_id()
+    let master_pan_id = ids.new_id()
+    let master_vol_id = ids.new_id()
+    let arrangement_id = ids.new_id()
+    let arrangement_lanes_id = ids.new_id()
+    let markers_id = ids.new_id()
+    let tempo_auto_id = ids.new_id()
+    let tsig_auto_id = ids.new_id()
+
+    let track_ids: Vec<str> = Vec.new()
+    let chan_ids: Vec<str> = Vec.new()
+    let lane_ids: Vec<str> = Vec.new()
+    let clips_ids: Vec<str> = Vec.new()
+    let notes_ids: Vec<str> = Vec.new()
+    let track_mute_ids: Vec<str> = Vec.new()
+    let track_pan_ids: Vec<str> = Vec.new()
+    let track_vol_ids: Vec<str> = Vec.new()
+    for _ in 0..parts_out.len() {
+        track_ids.push(ids.new_id())
+        chan_ids.push(ids.new_id())
+        track_mute_ids.push(ids.new_id())
+        track_pan_ids.push(ids.new_id())
+        track_vol_ids.push(ids.new_id())
+        lane_ids.push(ids.new_id())
+        clips_ids.push(ids.new_id())
+        notes_ids.push(ids.new_id())
+    }
+    let master_lane_id = ids.new_id()
+    let master_clips_id = ids.new_id()
+
+    let master_comment = "ScoreToDAW analysis — title: ${title} · composer: ${composer} · key: ${key_sig} · time: ${time_sig_text} · tempo: ${tempo_marking} (${fmt_dec(base_bpm, 1u64)} BPM) · instruments: ${join_items(instruments.view_of(), ", ")} · articulations: ${join_items(articulations.view_of(), ", ")} · repeats: ${join_items(repeats_all.view_of(), " | ")} · other: ${join_items(other_obs.view_of(), " | ")}"
+    let meta_comment = "Generated by ScoreToDAW from ${page_count} sheet-music page photo(s). Key: ${key_sig}. Time signature: ${time_sig_text}. Tempo: ${tempo_marking} (${fmt_dec(base_bpm, 1u64)} BPM). Instruments: ${join_items(instruments.view_of(), ", ")}. Lyrics: ${join_items(lyrics.view_of(), " / ")}"
+
+    let pxml = ""
+    pxml.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+    pxml.push("<Project version=\"1.0\">\n")
+    pxml.push("  <Application name=\"ScoreToDAW\" version=\"1.0\"/>\n")
+    pxml.push("  <Transport>\n")
+    pxml.push("    <Tempo max=\"666.000000\" min=\"20.000000\" unit=\"bpm\" value=\"${fmt_dec(base_bpm, 6u64)}\" id=\"$id_tempo\" name=\"Tempo\"/>\n")
+    pxml.push("    <TimeSignature numerator=\"${effective_initial.num}\" denominator=\"${effective_initial.den}\" id=\"$id_tsig\"/>\n")
+    pxml.push("  </Transport>\n")
+    pxml.push("  <Structure>\n")
+    pxml.push("    <Track contentType=\"notes\" loaded=\"true\" id=\"$master_track_id\" name=\"Master\" color=\"#64748b\" comment=\"${xml_escape(master_comment)}\">\n")
+    pxml.push("      <Channel audioChannels=\"2\" role=\"master\" solo=\"false\" id=\"$master_chan_id\">\n")
+    pxml.push("        <Mute value=\"false\" id=\"$master_mute_id\" name=\"Mute\"/>\n")
+    pxml.push("        <Pan max=\"1.000000\" min=\"0.000000\" unit=\"normalized\" value=\"0.500000\" id=\"$master_pan_id\" name=\"Pan\"/>\n")
+    pxml.push("        <Volume max=\"2.000000\" min=\"0.000000\" unit=\"linear\" value=\"1.000000\" id=\"$master_vol_id\" name=\"Volume\"/>\n")
+    pxml.push("      </Channel>\n")
+    pxml.push("    </Track>\n")
+    for pi in 0..parts_out.len() {
+        let tid = track_ids[pi].clone()
+        let cid = chan_ids[pi].clone()
+        let mid = track_mute_ids[pi].clone()
+        let pid = track_pan_ids[pi].clone()
+        let vid = track_vol_ids[pi].clone()
+        pxml.push("    <Track contentType=\"notes\" loaded=\"true\" id=\"$tid\" name=\"${xml_escape(parts_out[pi].name)}\" color=\"${parts_out[pi].color}\">\n")
+        pxml.push("      <Channel audioChannels=\"2\" destination=\"$master_chan_id\" role=\"regular\" solo=\"false\" id=\"$cid\">\n")
+        pxml.push("        <Mute value=\"false\" id=\"$mid\" name=\"Mute\"/>\n")
+        pxml.push("        <Pan max=\"1.000000\" min=\"0.000000\" unit=\"normalized\" value=\"0.500000\" id=\"$pid\" name=\"Pan\"/>\n")
+        pxml.push("        <Volume max=\"2.000000\" min=\"0.000000\" unit=\"linear\" value=\"0.800000\" id=\"$vid\" name=\"Volume\"/>\n")
+        pxml.push("      </Channel>\n")
+        pxml.push("    </Track>\n")
+    }
+    pxml.push("  </Structure>\n")
+    pxml.push("  <Arrangement id=\"$arrangement_id\">\n")
+    pxml.push("    <Lanes timeUnit=\"beats\" id=\"$arrangement_lanes_id\">\n")
+    for pi in 0..parts_out.len() {
+        let tid = track_ids[pi].clone()
+        let lid = lane_ids[pi].clone()
+        let cid = clips_ids[pi].clone()
+        let nid = notes_ids[pi].clone()
+        pxml.push("      <Lanes track=\"$tid\" id=\"$lid\">\n")
+        pxml.push("        <Clips id=\"$cid\">\n")
+        pxml.push("          <Clip time=\"0.0\" duration=\"${fmt_dec(total_beats, 6u64)}\" playStart=\"0.0\" contentTimeUnit=\"beats\" name=\"${xml_escape(parts_out[pi].name)} — full score\">\n")
+        pxml.push("            <Notes id=\"$nid\">\n")
+        for ni in 0..parts_out[pi].notes.len() {
+            let n = parts_out[pi].notes[ni]
+            pxml.push("              <Note time=\"${fmt_dec(n.time, 6u64)}\" duration=\"${fmt_dec(n.dur, 6u64)}\" channel=\"0\" key=\"${n.key}\" vel=\"${fmt_dec(n.vel, 6u64)}\" rel=\"0.500000\"/>\n")
+        }
+        pxml.push("            </Notes>\n")
+        pxml.push("          </Clip>\n")
+        pxml.push("        </Clips>\n")
+        pxml.push("      </Lanes>\n")
+    }
+    pxml.push("      <Lanes track=\"$master_track_id\" id=\"$master_lane_id\">\n")
+    pxml.push("        <Clips id=\"$master_clips_id\"/>\n")
+    pxml.push("      </Lanes>\n")
+    pxml.push("    </Lanes>\n")
+    if marker_count > 0u64 {
+        pxml.push("    <Markers id=\"$markers_id\">\n")
+        for mk in markers_sorted {
+            let nm = xml_escape(mk.name)
+            let cm = xml_escape(mk.comment)
+            pxml.push("      <Marker time=\"${fmt_dec(mk.time, 6u64)}\" name=\"$nm\" comment=\"$cm\" color=\"${mk.color}\"/>\n")
+        }
+        pxml.push("    </Markers>\n")
+    }
+    if tempo_points.len() > 1u64 {
+        pxml.push("    <TempoAutomation unit=\"bpm\" timeUnit=\"beats\" id=\"$tempo_auto_id\">\n")
+        pxml.push("      <Target parameter=\"$id_tempo\"/>\n")
+        for p in tempo_points {
+            pxml.push("      <RealPoint time=\"${fmt_dec(p.time, 6u64)}\" value=\"${fmt_dec(p.bpm, 6u64)}\" interpolation=\"hold\"/>\n")
+        }
+        pxml.push("    </TempoAutomation>\n")
+    }
+    if sig_points_final.len() > 1u64 {
+        pxml.push("    <TimeSignatureAutomation timeUnit=\"beats\" id=\"$tsig_auto_id\">\n")
+        pxml.push("      <Target parameter=\"$id_tsig\"/>\n")
+        for p in sig_points_final {
+            pxml.push("      <TimeSignaturePoint time=\"${fmt_dec(p.time, 6u64)}\" numerator=\"${p.sig.num}\" denominator=\"${p.sig.den}\"/>\n")
+        }
+        pxml.push("    </TimeSignatureAutomation>\n")
+    }
+    pxml.push("  </Arrangement>\n")
+    pxml.push("  <Scenes/>\n")
+    pxml.push("</Project>\n")
+
+    // ---- metadata.xml ----
+    let mxml = ""
+    mxml.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+    mxml.push("<MetaData>\n")
+    if !title.is_empty() { mxml.push("  <Title>${xml_escape(title)}</Title>\n") }
+    if !composer.is_empty() { mxml.push("  <Composer>${xml_escape(composer)}</Composer>\n") }
+    mxml.push("  <Comment>${xml_escape(meta_comment)}</Comment>\n")
+    mxml.push("</MetaData>\n")
+
+    // ---- Report ----
+    let part_list = ""
+    for pi in 0..parts_out.len() {
+        if pi > 0u64 { part_list.push(", ") }
+        part_list.push("${parts_out[pi].name} (${parts_out[pi].notes.len()} notes)")
+    }
+    let report = ""
+    report.push("Title: ${title}\n")
+    report.push("Composer: ${composer}\n")
+    report.push("Key signature: ${key_sig}\n")
+    report.push("Time signature: ${effective_initial.num}/${effective_initial.den} (${time_sig_text})\n")
+    report.push("Tempo: ${fmt_dec(base_bpm, 1u64)} BPM (${tempo_marking})\n")
+    report.push("Instruments: ${join_items(instruments.view_of(), ", ")}\n")
+    report.push("Pages: ${page_count} · Measures: ${total_measures} · Beats: ${fmt_dec(total_beats, 1u64)}\n")
+    report.push("Parts: $part_list\n")
+    report.push("Notes: ${note_total} · Chords: ${chord_count} · Dynamics: ${dynamic_count} · Tempo changes: ${tempo_change_count} · Time signature changes: ${ts_change_count}\n")
+    report.push("Slurs: ${slur_count} · Ties: ${tie_count} · Repeats: ${repeats_all.len()} · Form sections: ${section_count} · Cue markers: ${marker_count}\n")
+    if articulations.len() > 0u64 { report.push("Articulations: ${join_items(articulations.view_of(), ", ")}\n") }
+    if lyrics.len() > 0u64 { report.push("Lyrics: ${join_items(lyrics.view_of(), " / ")}\n") }
+    if other_obs.len() > 0u64 {
+        report.push("Model observations:\n")
+        for ob in other_obs { report.push("  • ${ob}\n") }
+    }
+
+    let part_names: Vec<str> = Vec.new()
+    for p in parts_out { part_names.push(p.name.clone()) }
+    BuiltProject {
+        project_xml: pxml
+        metadata_xml: mxml
+        report
+        title: if title.is_empty() { fallback_title } else { title }
+        total_beats
+        note_count: note_total
+        marker_count
+        parts: part_names
+    }
+}
+
+/// Number of measures on a page (from the model, else the largest measure seen, else 4).
+pub fn page_measure_count(a: scoretodaw.ollama.PageAnalysis) -> u64 {
+    match a.measures_on_page {
+        .Some(v) => if v >= 1.0 && std.f64.is_finite(v) { std.f64.round(v).to_u64() } else {
+            let sp = page_raw_span(a)
+            if sp.1 > 0u64 { sp.1 } else { 4u64 }
+        },
+        .None => {
+            let sp = page_raw_span(a)
+            if sp.1 > 0u64 { sp.1 } else { 4u64 }
+        },
+    }
+}
+
+/// Short per-page summary for the app's feature list.
+pub fn describe_page(a: scoretodaw.ollama.PageAnalysis, index: u64) -> str {
+    let pn = match a.page_number {
+        .Some(v) => " · printed p. ${std.f64.round(v).to_u64()}",
+        .None => "",
+    }
+    let mpp = match a.measures_on_page {
+        .Some(v) => std.f64.round(v).to_u64(),
+        .None => a.notes.len(),
+    }
+    let s = ""
+    s.push("Page ${index + 1u64}$pn · ${mpp} measures · ${a.notes.len()} notes · ${a.chords.len()} chords · ${a.dynamics.len()} dynamics")
+    if !a.key_signature.is_empty() { s.push(" · ${a.key_signature}") }
+    if !a.time_signature.is_empty() { s.push(" · ${a.time_signature}") }
+    if !a.tempo_marking.is_empty() { s.push(" · ${a.tempo_marking}") }
+    if a.tempo_bpm is .Some(v) { s.push(" (~${fmt_dec(v, 0u64)} BPM)") }
+    if a.slurs.len() > 0u64 || a.ties.len() > 0u64 || a.repeats.len() > 0u64 {
+        s.push(" · slurs ${a.slurs.len()}, ties ${a.ties.len()}, repeats ${a.repeats.len()}")
+    }
+    if a.tempo_changes.len() > 0u64 || a.time_signature_changes.len() > 0u64 {
+        s.push(" · timing changes ${a.tempo_changes.len()} tempo / ${a.time_signature_changes.len()} time sig")
+    }
+    s
+}

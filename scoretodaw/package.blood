@@ -1,0 +1,15 @@
+/// scoretodaw: ScoreToDAW desktop app. Loads photos of sheet music pages (PNG/JPG), verifies
+/// their order, calls a local Ollama vision model for each page, and writes a standard
+/// DAWproject 1.0 archive (project.xml + metadata.xml) with notes, parts, tempo, time
+/// signatures, dynamics, chords, slurs, ties, repeats and cue markers.
+Package {
+    name: "scoretodaw"
+    src: "."
+    entry: "scoretodaw.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+    ]
+}

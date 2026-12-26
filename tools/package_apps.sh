@@ -1,12 +1,14 @@
 #!/bin/sh
-# Package the built SoundMatch and CLAP Harness binaries as macOS .app bundles with icons.
-#   tools/package_apps.sh [soundmatch-binary] [clap-harness-binary]
+# Package the built SoundMatch, CLAP Harness and ScoreToDAW binaries as macOS .app bundles with icons.
+#   tools/package_apps.sh [soundmatch-binary] [clap-harness-binary] [scoretodaw-binary]
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 sm_bin=${1:-"$here/soundmatch"}
 hx_bin=${2:-"$here/clap_harness"}
+sd_bin=${3:-"$here/scoretodaw_app"}
 [ -x "$sm_bin" ] || { echo "missing $sm_bin (build: blood build soundmatch.main -o soundmatch)" >&2; exit 1; }
 [ -x "$hx_bin" ] || { echo "missing $hx_bin (build: blood build clap_harness.main -o clap_harness)" >&2; exit 1; }
+[ -x "$sd_bin" ] || { echo "missing $sd_bin (build: blood build scoretodaw.main -o scoretodaw_app)" >&2; exit 1; }
 [ -f "$here/assets/icons/SoundMatch.icns" ] || { echo "missing icons (run: python3 tools/make_icons.py)" >&2; exit 1; }
 
 write_plist() {
@@ -57,9 +59,20 @@ cp "$here/assets/icons/CLAPHarness.icns" "$hx_app/Contents/Resources/AppIcon.icn
 printf 'APPL????' > "$hx_app/Contents/PkgInfo"
 write_plist "$hx_app/Contents/Info.plist" "CLAP Harness" "com.soundmatch.clap-harness" "clap_harness" "1.0.0" "public.app-category.developer-tools"
 
+# --- ScoreToDAW.app ---
+sd_app="$here/ScoreToDAW.app"
+rm -rf "$sd_app"
+mkdir -p "$sd_app/Contents/MacOS" "$sd_app/Contents/Resources"
+cp "$sd_bin" "$sd_app/Contents/MacOS/scoretodaw"
+chmod +x "$sd_app/Contents/MacOS/scoretodaw"
+cp "$here/assets/icons/ScoreToDAW.icns" "$sd_app/Contents/Resources/AppIcon.icns"
+printf 'APPL????' > "$sd_app/Contents/PkgInfo"
+write_plist "$sd_app/Contents/Info.plist" "ScoreToDAW" "com.soundmatch.scoretodaw" "scoretodaw" "1.0.0" "public.app-category.music"
+
 # Refresh Launch Services' icon/bundle cache for these bundles.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-  -f "$sm_app" "$hx_app" >/dev/null 2>&1 || true
-touch "$sm_app" "$hx_app"
+  -f "$sm_app" "$hx_app" "$sd_app" >/dev/null 2>&1 || true
+touch "$sm_app" "$hx_app" "$sd_app"
 echo "Packaged $sm_app"
 echo "Packaged $hx_app"
+echo "Packaged $sd_app"

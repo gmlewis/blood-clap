@@ -1,0 +1,347 @@
+/// Ollama vision-model plumbing for ScoreToDAW: the per-page analysis JSON schema, prompt
+/// construction (with page-order context so measure numbering continues across pages), the
+/// `/api/chat` request builder, response extraction, tolerant JSON decoding, and small
+/// tempo-marking helpers.
+namespace scoretodaw.ollama
+
+pub const DEFAULT_URL: str = "http://localhost:11434"
+pub const DEFAULT_MODEL: str = "deepseek-v4.1-flash:1214-cloud"
+
+@derive(std.Json)
+pub struct FormSection {
+    pub measure: f64 = 1.0
+    pub name: str = ""
+}
+
+@derive(std.Json)
+pub struct ChordEvent {
+    pub measure: f64 = 1.0
+    pub beat: f64 = 0.0
+    pub symbol: str = ""
+}
+
+@derive(std.Json)
+pub struct DynamicEvent {
+    pub measure: f64 = 1.0
+    pub beat: f64 = 0.0
+    pub marking: str = ""
+}
+
+@derive(std.Json)
+pub struct TempoChange {
+    pub measure: f64 = 1.0
+    pub beat: f64 = 0.0
+    pub marking: str = ""
+    pub bpm: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct TimeSigChange {
+    pub measure: f64 = 1.0
+    pub signature: str = ""
+}
+
+@derive(std.Json)
+pub struct SlurEvent {
+    pub measure_start: f64 = 1.0
+    pub measure_end: f64 = 1.0
+    pub description: str = ""
+}
+
+@derive(std.Json)
+pub struct TieEvent {
+    pub measure: f64 = 1.0
+    pub description: str = ""
+}
+
+@derive(std.Json)
+pub struct NoteEvent {
+    pub measure: f64 = 1.0
+    pub beat: f64 = 0.0
+    pub duration_beats: f64 = 0.5
+    pub midi: f64 = -1.0
+    pub pitch: str = ""
+    pub part: str = ""
+    pub lyric: Option<str> = .None
+    pub tie: bool = false
+    pub slur: bool = false
+}
+
+/// One page's analysis as returned by the vision model. Every field has a default so missing
+/// keys are tolerated; `Option` fields also accept JSON `null`.
+@derive(std.Json)
+pub struct PageAnalysis {
+    pub song_title: str = ""
+    pub composer: str = ""
+    pub page_number: Option<f64> = .None
+    pub total_pages: Option<f64> = .None
+    pub is_first_page: bool = false
+    pub is_last_page: bool = false
+    pub key_signature: str = ""
+    pub time_signature: str = ""
+    pub clefs: Vec<str> = []
+    pub tempo_marking: str = ""
+    pub tempo_bpm: Option<f64> = .None
+    pub instruments: Vec<str> = []
+    pub form_sections: Vec<FormSection> = []
+    pub chords: Vec<ChordEvent> = []
+    pub dynamics: Vec<DynamicEvent> = []
+    pub tempo_changes: Vec<TempoChange> = []
+    pub time_signature_changes: Vec<TimeSigChange> = []
+    pub articulations: Vec<str> = []
+    pub slurs: Vec<SlurEvent> = []
+    pub ties: Vec<TieEvent> = []
+    pub repeats: Vec<str> = []
+    pub lyrics: Vec<str> = []
+    pub notes: Vec<NoteEvent> = []
+    pub measures_on_page: Option<f64> = .None
+    pub other_observations: Vec<str> = []
+}
+
+/// Error message returned by the Ollama/JSON helpers.
+@derive(std.Show)
+pub struct OllamaError {
+    pub message: str
+}
+
+/// Envelope returned by Ollama `/api/chat` with `stream: false` (extra keys such as
+/// `thinking`, `done_reason`, `eval_count` are skipped by the JSON decoder).
+@derive(std.Json)
+pub struct OllamaMessage {
+    pub role: str = ""
+    pub content: str = ""
+}
+
+@derive(std.Json)
+pub struct OllamaResponse {
+    pub model: str = ""
+    pub message: Option<OllamaMessage> = .None
+    pub done: bool = false
+    pub error: str = ""
+}
+
+/// Context passed to the prompt builder for page `page_index` (0-based).
+pub struct PromptContext {
+    pub page_index: u64
+    pub page_total: u64
+    pub filename: str
+    pub measures_before: u64
+    pub beats_before: f64
+    pub title_so_far: str
+    pub key_so_far: str
+    pub time_sig_so_far: str
+}
+
+/// Escapes a string for embedding inside a JSON string literal. Non-ASCII UTF-8 passes through.
+pub fn json_escape(s: str) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t' || b < 32u8 {
+            if i > start { out.push(s[start..i]) }
+            if b == '"' {
+                out.push("\\\"")
+            } else if b == '\\' {
+                out.push("\\\\")
+            } else if b == '\n' {
+                out.push("\\n")
+            } else if b == '\r' {
+                out.push("\\r")
+            } else if b == '\t' {
+                out.push("\\t")
+            } else {
+                out.push("\\u00")
+                let hi = (b >> 4u8) & 15u8
+                let lo = b & 15u8
+                out.push_byte(hex_digit(hi) & 127u8)
+                out.push_byte(hex_digit(lo) & 127u8)
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < s.len() { out.push(s[start..]) }
+    out
+}
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { ('0' + v) } else { ('a' + (v - 10u8)) }
+}
+
+/// Builds the full prompt for one page, including running context from previous pages.
+pub fn build_prompt(ctx: PromptContext) -> str {
+    let s = ""
+    s.push(r##"You are an expert music engraver, musicologist and OCR system. Analyze the attached photograph of a page of sheet music and return ONLY one JSON object (no markdown fences) that captures as many musical features as possible.
+
+"##)
+    let page_no = ctx.page_index + 1u64
+    s.push("This photo is page $page_no of ${ctx.page_total} of a score (file: ${ctx.filename}). Photographs may show part of the facing page at an edge; analyze ONLY the main page for this photo.\n")
+    if ctx.page_index == 0u64 {
+        s.push("This is the FIRST page: measure numbering starts at measure 1 on this page.\n")
+    } else {
+        let next_measure = ctx.measures_before + 1u64
+        s.push("The previous pages covered measures 1..${ctx.measures_before} (${ctx.measures_before} measures, ${std.text.fmt_f64_fixed(ctx.beats_before, 1u64)} quarter-note beats). Continue ABSOLUTE measure numbering at measure $next_measure on this page; do NOT restart numbering at 1. Context so far: song title \"${ctx.title_so_far}\", key \"${ctx.key_so_far}\", time signature \"${ctx.time_sig_so_far}\".\n")
+    }
+    s.push(r##"
+Return JSON with exactly this shape (every key present):
+{
+ "song_title": string,
+ "composer": string,
+ "page_number": integer or null (printed page number if visible),
+ "total_pages": integer or null,
+ "is_first_page": boolean,
+ "is_last_page": boolean,
+ "key_signature": string (e.g. "One flat (B-flat); D minor / relative F major"),
+ "time_signature": string (e.g. "Common time (C, 4/4)" or "3/4"),
+ "clefs": [string],
+ "tempo_marking": string (e.g. "Slowly, in 2"),
+ "tempo_bpm": number (always a number: use the printed metronome mark, or estimate a sensible playback tempo from the marking; e.g. Slowly in 2 ~ 72, Moderato ~ 96, Freely ~ 66),
+ "instruments": [string],
+ "form_sections": [{"measure": integer, "name": string}],
+ "chords": [{"measure": integer, "beat": number, "symbol": string}],
+ "dynamics": [{"measure": integer, "beat": number, "marking": string}],
+ "tempo_changes": [{"measure": integer, "beat": number, "marking": string, "bpm": number}],
+ "time_signature_changes": [{"measure": integer, "signature": string}],
+ "articulations": [string],
+ "slurs": [{"measure_start": integer, "measure_end": integer, "description": string}],
+ "ties": [{"measure": integer, "description": string}],
+ "repeats": [string],
+ "lyrics": [string],
+ "notes": [{"measure": integer, "beat": number, "duration_beats": number, "midi": integer, "pitch": string, "part": string, "lyric": string or null, "tie": boolean, "slur": boolean}],
+ "measures_on_page": integer (the exact number of measures/bars on this page),
+ "other_observations": [string]
+}
+
+Rules:
+- "measure" everywhere is the ABSOLUTE measure number continuing across pages (see above), not a count from the start of this page. "beat" is a 0-based quarter-note beat offset from the start of that measure. "duration_beats" is in quarter notes.
+- "tempo_changes" lists every timing change (rit., ritardando, accelerando, a tempo, Freely, Rubato, fermatas with tempo effect, etc.) with an estimated "bpm" number after the change.
+- "time_signature_changes" lists every time-signature change (other than the opening signature) with its measure.
+- Transcribe the vocal melody (part "Melody") note-by-note as completely and accurately as possible: every note with its measure, beat, duration_beats, MIDI key, scientific pitch name, lyric syllable and tie/slur flags. Also transcribe clearly readable piano notes (parts "Piano RH" and "Piano LH") and any other instrument lines you can read.
+- midi uses standard MIDI note numbers (C4 = 60, A4 = 69). pitch is scientific notation such as "C4", "F#5", "Bb4".
+- For ties, set "tie": true on the tied continuation note. For slurs, also list them in "slurs" and set "slur": true on notes inside.
+- Capture all chords, dynamics, articulations, repeats (including first/second endings, D.S., D.C., To Coda, Segno, Coda), fermatas, lyrics, key/time signature and other visible markings.
+- Output strictly valid JSON only, with no commentary or markdown.
+
+"##)
+    s
+}
+
+/// Builds the `/api/chat` request body (non-streaming, JSON output format) with the base64 image.
+pub fn build_request_json(model: str, prompt: str, image_b64: str) -> str {
+    let out = ""
+    out.push(r##"{"model":""##)
+    out.push(json_escape(model))
+    out.push(r##"","stream":false,"format":"json","messages":[{"role":"user","content":""##)
+    out.push(json_escape(prompt))
+    out.push(r##"","images":[""##)
+    out.push(image_b64)
+    out.push(r##""]}]}"##)
+    out
+}
+
+/// Trims markdown fences / surrounding chatter to the first `{` .. last `}` object.
+pub fn extract_json_object(text: str) -> str {
+    let t = text.trim()
+    let mut_start = 0u64
+    let mut_end = t.len()
+    for i in 0..t.len() {
+        if t.byte(i) == '{' {
+            mut_start = i
+            break
+        }
+    }
+    let last = t.len()
+    let l = last
+    while l > mut_start {
+        l -= 1u64
+        if t.byte(l) == '}' {
+            mut_end = l + 1u64
+            break
+        }
+    }
+    if mut_end > mut_start && mut_start < t.len() {
+        t[mut_start..mut_end].clone()
+    } else {
+        t.clone()
+    }
+}
+
+/// Extracts the assistant's page-analysis JSON text from an Ollama `/api/chat` response.
+pub fn parse_ollama_response(text: str) -> Result<str, OllamaError> {
+    let resp = try {
+        std.json.decode<OllamaResponse>(text)?
+    } catch {
+        b => return .Err(OllamaError { message: "Ollama returned a non-JSON response (${text.len()} bytes)" })
+    }
+    if !resp.error.is_empty() {
+        return .Err(OllamaError { message: "Ollama error: ${resp.error}" })
+    }
+    let content = match resp.message {
+        .Some(m) => m.content.trim().clone(),
+        .None => "",
+    }
+    if content.is_empty() {
+        return .Err(OllamaError { message: "Ollama response has no message content" })
+    }
+    .Ok(extract_json_object(content))
+}
+
+/// Decodes one page's analysis JSON (already extracted from the Ollama envelope).
+pub fn parse_page_analysis(json_text: str) -> Result<PageAnalysis, OllamaError> {
+    try {
+        let a = std.json.decode<PageAnalysis>(json_text)?
+        .Ok(a)
+    } catch {
+        b => .Err(OllamaError { message: "Page JSON did not match the expected schema: ${b}" })
+    }
+}
+
+/// Extracts the first integer-like number in 30..300 from a tempo marking (e.g. "q = 76"), or 0.
+fn marking_number(marking: str) -> f64 {
+    let i = 0u64
+    while i < marking.len() {
+        let b = marking.byte(i)
+        if b >= '0' && b <= '9' {
+            let start = i
+            while i < marking.len() {
+                let c = marking.byte(i)
+                if c < '0' || c > '9' { break }
+                i += 1u64
+            }
+            let num = std.num.parse_f64(marking[start..i]) ?? 0.0
+            if num >= 30.0 && num <= 300.0 { return num }
+        } else {
+            i += 1u64
+        }
+    }
+    0.0
+}
+
+/// Sensible BPM for a tempo marking when the model returns none.
+pub fn estimate_tempo_bpm(marking: str, fallback: f64) -> f64 {
+    let n = marking_number(marking)
+    if n > 0.0 { return n }
+    let m = std.text.lower(marking)
+    if m.contains("slowly") || m.contains("slow") { return 72.0 }
+    if m.contains("freely") || m.contains("rubato") { return 66.0 }
+    if m.contains("fast") || m.contains("allegro") || m.contains("vivace") { return 120.0 }
+    if m.contains("lively") { return 108.0 }
+    if m.contains("moderate") || m.contains("moderato") { return 96.0 }
+    if m.contains("adagio") { return 63.0 }
+    if m.contains("andante") { return 80.0 }
+    fallback
+}
+
+/// Estimated BPM after a timing-change marking, relative to the current tempo.
+pub fn change_tempo_bpm(marking: str, current_bpm: f64) -> f64 {
+    let n = marking_number(marking)
+    if n > 0.0 { return n }
+    let m = std.text.lower(marking)
+    if m.contains("rit") || m.contains("rall") || m.contains("dim") && m.contains("tempo") { return current_bpm * 0.85 }
+    if m.contains("accel") || m.contains("stringendo") { return current_bpm * 1.15 }
+    if m.contains("freely") || m.contains("rubato") { return current_bpm * 0.90 }
+    if m.contains("a tempo") || m.contains("tempo i") || m.contains("tempo 1") { return current_bpm }
+    current_bpm
+}

@@ -1,5 +1,6 @@
-/clap_harness
 /soundmatch
+/clap_harness
+/scoretodaw_app
 *.o
 *.a
 /exports/

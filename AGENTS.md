@@ -346,3 +346,66 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   from `/` with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` trained and exported a plugin successfully.
 - `qlmanage -t` hung when rendering app thumbnails in this session; `iconutil`, `plutil -lint`,
   and a Finder window screenshot confirmed the bundles/icons.
+
+
+## ScoreToDAW app (scoretodaw/ package)
+
+- **Layout**: `scoretodaw/main.blood` (pkg/ui desktop UI), `scoretodaw/cli.blood` (headless
+  `blood run --release scoretodaw.cli.main -- --out FILE [--model NAME] [--url URL] PAGES...`),
+  `scoretodaw/ollama.blood` (JSON schema structs, prompt, request builder, response parsing),
+  `scoretodaw/project.blood` (DAWproject builder + report), `scoretodaw/pages.blood` (image
+  validation, page hints, order verification, default output path), `scoretodaw/analysis_tests.blood`.
+  Workspace member `"scoretodaw"`; deps ui, ui.app, ui.desktop (allow_ffi); no own FFI.
+- **Binary name conflict**: the package directory is `scoretodaw/`, so `blood build scoretodaw.main
+  -o scoretodaw` fails with `native link failed ... errno 21` (EISDIR: the directory exists at
+  root). Build `-o scoretodaw_app`; `tools/package_apps.sh` copies it into
+  `ScoreToDAW.app/Contents/MacOS/scoretodaw` (executable name inside bundle is `scoretodaw`).
+- **Ollama**: POST `<url>/api/chat` (`DEFAULT_URL = http://localhost:11434`,
+  `DEFAULT_MODEL = deepseek-v4.1-flash:1214-cloud`) with
+  `{"model":..,"stream":false,"format":"json","messages":[{"role":"user","content":..,
+  "images":["<base64>"]}]}`. `std.enc.base64_str(bytes, std.enc.Base64.Standard)` encodes images
+  (3 MB JPG → 3.9 MB base64 string; building the request str via pushes is fine). The cloud
+  vision model took ~107 s per page and returned clean JSON (message.content); outer response
+  has unknown keys (`thinking`, `eval_count`) skipped by `@derive(std.Json)`. CLI uses
+  `/usr/bin/curl --data-binary @req.json` via `Process.run_status`; GUI writes `req_<i>.json`,
+  `run_<i>.sh` and spawns `/bin/sh run_<i>.sh` detached (spawn_io + detach, same as afplay),
+  polling `exit_<i>.txt` every 400 ms in `Msg.Tick` (UI stays responsive). Cancel just ignores
+  the detached curl.
+- **JSON decode quirks**: `@derive(std.Json)` structs skip unknown keys and fill declared
+  defaults; missing fields need defaults (use `= ""`, `= []`, `= .None`, `= 0.0`, `= false`);
+  `null` requires `Option<T>` (model emits null for `tempo_bpm`, `page_number`, `lyric`).
+  `Result<T, E>` error type must be an owning struct/enum (not `str`): `OllamaError { message }`.
+  `@derive(std.Show)` on error struct for display. Prompt asks for `tempo_bpm` as a number with
+  estimate; fallback `estimate_tempo_bpm(marking, 84)`.
+- **Multi-page context**: prompt for page index k>0 includes measures/beats so far and the
+  previous title/key/time signature; model continues absolute measure numbering. Builder
+  also detects page-local numbering (first measure ≤ 2 and max ≤ offset+page measures → shift by
+  measures before) and `page_measure_count` defaults to max measure seen or 4. Time table
+  `starts[m]` built from initial signature + `time_signature_changes` (beat = starts[m] +
+  beat). Tempo/time-sig changes become `TempoAutomation`/`TimeSignatureAutomation` (`Target
+  parameter="idTempo/idSig"` + `RealPoint`/`TimeSignaturePoint`).
+- **DAWproject 1.0**: ZIP with `project.xml` + `metadata.xml` (zip via `/usr/bin/zip -q -X out
+  project.xml metadata.xml` with `in_dir(job_dir)`; remove existing out first). Element order
+  matters for Project.xsd: Project → Application, Transport (Tempo, TimeSignature), Structure,
+  Arrangement, Scenes; Arrangement → Lanes, Markers, TempoAutomation, TimeSignatureAutomation;
+  Channel → Mute, Pan, Volume; Track → Channel. `Note` has no id/name. Master Track + Channel
+  role="master"; part tracks `contentType="notes"` with `Channel destination="<master channel
+  id>" role="regular"` + Mute/Pan/Volume; arrangement `<Lanes timeUnit="beats">` containing per-
+  track `<Lanes track="id">` → `<Clips>` → `<Clip time="0.0" duration=... playStart="0.0"
+  contentTimeUnit="beats">` → `<Notes>` with absolute beats; empty master Lanes+Clips; markers
+  sorted by time with name/comment/color. Validate generated XML with
+  `xmllint --noout --schema /Users/glenn/src/github.com/bitwig/dawproject/Project.xsd project.xml`
+  (and MetaData.xsd); tests do this. Note `Note` keys 0..127, times/durations finite & positive.
+- **UI**: `v.field(key, label, value, ui.FieldSpec { w: .Fixed(..), h: .Fixed(32.0) }, { move val
+  => Msg.X(val) })` works for editable str fields when Msg has `str` variants (enum with str is
+  Clone+Storable). Page list reorder uses `s.pages.swap(i, j)`; remove uses
+  `try { s.pages.remove(i)?; true } catch { NotFound { .. } => false }`. `Vec<PageItem>` from
+  pages.blood; `v.row_ix` rows with ui.kit Ghost buttons for ↑/↓/✕. Env preload
+  `SCORETODAW_PAGES` (colon list), `SCORETODAW_OUT`, `SCORETODAW_MODEL`, `SCORETODAW_URL` for
+  UI testing. Lint 0 warnings (advice-only `needless_clone` passed-to-borrow notes remain).
+- **Cute icon**: `scoretodaw_icon()` in `tools/make_icons.py`: warm pink→coral→amber plate,
+  smiling beamed eighth-note pair with blush/eyes/smile, staff lines, sparkles, heart.
+  `tools/package_apps.sh` third arg / `tools/build_apps.sh` build `ScoreToDAW.app`
+  (com.soundmatch.scoretodaw, executable `scoretodaw`).
+- **Result**: `~/Downloads/mary-did-you-know.dawproject` generated from the 5
+  `~/Downloads/mary-did-you-know-page-*.jpg` photos with deepseek-v4.1-flash:1214-cloud.

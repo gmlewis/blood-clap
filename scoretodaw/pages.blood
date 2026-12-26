@@ -1,0 +1,222 @@
+/// Sheet-music page list helpers shared by the ScoreToDAW UI and CLI: file validation (PNG/JPEG
+/// magic bytes), page-number hints from filenames, order verification, and default output names.
+namespace scoretodaw.pages
+
+pub struct PageItem {
+    pub path: str
+    pub name: str
+    pub hint: i64
+    pub size_kb: u64
+    pub valid: bool
+    pub error: str
+}
+
+pub fn base_name(path: str) -> str {
+    let start = 0u64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' { start = i + 1u64 }
+        i += 1u64
+    }
+    path[start..].clone()
+}
+
+pub fn stem_of(name: str) -> str {
+    let end = name.len()
+    let i = 0u64
+    while i < name.len() {
+        if name.byte(i) == '.' && i > 0u64 { end = i }
+        i += 1u64
+    }
+    name[0..end].clone()
+}
+
+fn extension_of(name: str) -> str {
+    let start = name.len()
+    let i = name.len()
+    while i > 0u64 {
+        i -= 1u64
+        if name.byte(i) == '.' { start = i + 1u64; break }
+    }
+    if start >= name.len() { "" } else { std.text.lower(name[start..]) }
+}
+
+/// Page number hint from the filename: the last run of digits in the stem, or -1.
+pub fn page_hint(name: str) -> i64 {
+    let stem = stem_of(name)
+    let end = stem.len()
+    let start = 0u64
+    let found = false
+    let i = stem.len()
+    while i > 0u64 {
+        i -= 1u64
+        let b = stem.byte(i)
+        if b >= '0' && b <= '9' {
+            start = i
+            found = true
+        } else if found {
+            break
+        }
+    }
+    if !found || start >= end { return -1i64 }
+    let n = std.num.parse_u64(stem[start..end]) ?? 0u64
+    if n == 0u64 || n > 99999u64 { -1i64 } else { n.to_i64() }
+}
+
+fn is_png_magic(bytes: [u8]) -> bool {
+    if bytes.len() < 8u64 { return false }
+    bytes[0] == 0x89u8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && bytes[4] == 0x0Du8 && bytes[5] == 0x0Au8 && bytes[6] == 0x1Au8 && bytes[7] == 0x0Au8
+}
+
+fn is_jpeg_magic(bytes: [u8]) -> bool {
+    bytes.len() >= 3u64 && bytes[0] == 0xFFu8 && bytes[1] == 0xD8u8 && bytes[2] == 0xFFu8
+}
+
+/// Validates a PNG/JPG photo and returns its page-list item.
+pub fn load_page(path: str) -> PageItem needs { std.sys.Fs } {
+    let name = base_name(path)
+    let hint = page_hint(name)
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return PageItem { path: path.clone(), name, hint, size_kb: 0u64, valid: false, error: "file not found" }
+    }
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => {
+            return PageItem { path: path.clone(), name, hint, size_kb: 0u64, valid: false, error: "could not read file" }
+        }
+    }
+    let ext = extension_of(name)
+    let ext_ok = ext == "png" || ext == "jpg" || ext == "jpeg"
+    let magic_ok = is_png_magic(bytes.view_of()) || is_jpeg_magic(bytes.view_of())
+    let valid = ext_ok && magic_ok && bytes.len() > 64u64
+    let err = if valid {
+        ""
+    } else if !ext_ok {
+        "not a PNG or JPG image"
+    } else if !magic_ok {
+        "file contents are not a valid PNG/JPEG image"
+    } else {
+        "image file is too small"
+    }
+    PageItem { path: path.clone(), name, hint, size_kb: bytes.len() / 1024u64, valid, error: err }
+}
+
+/// Checks that every page is a valid PNG/JPG and that filename page-number hints ascend.
+pub fn verify_order(pages: [PageItem]) -> (bool, str) {
+    let n = pages.len()
+    if n == 0u64 { return (false, "Add at least one page photo first.") }
+    for i in 0..n {
+        if !pages[i].valid {
+            return (false, "Page ${i + 1u64} (${pages[i].name}) is invalid: ${pages[i].error}")
+        }
+    }
+    let hint_count = 0u64
+    let prev = -1i64
+    let prev_idx = 0u64
+    let bad = false
+    let bad_msg = ""
+    for i in 0..n {
+        let h = pages[i].hint
+        if h >= 0i64 {
+            if hint_count > 0u64 && h <= prev && !bad {
+                bad = true
+                bad_msg = "Page order looks wrong: \"${pages[i].name}\" (page $h) comes after \"${pages[prev_idx].name}\" (page $prev). Use ↑/↓ to reorder, then verify again."
+            }
+            if hint_count == 0u64 || h > prev {
+                prev = h
+                prev_idx = i
+            }
+            hint_count += 1u64
+        }
+    }
+    if bad { return (false, bad_msg) }
+    if hint_count >= 2u64 {
+        let list = ""
+        for i in 0..n {
+            if i > 0u64 { list.push(", ") }
+            if pages[i].hint >= 0i64 { list.push("p. ${pages[i].hint}") } else { list.push(pages[i].name) }
+        }
+        return (true, "Order verified: $n valid pages in ascending order ($list).")
+    }
+    (true, "Order verified: $n valid image(s) in the listed order (no filename page numbers to cross-check).")
+}
+
+/// Slug derived from the first page filename (e.g. "mary-did-you-know-page-1.jpg" →
+/// "mary-did-you-know"); falls back to "score".
+pub fn derive_slug(pages: [PageItem]) -> str {
+    if pages.len() == 0u64 { return "score" }
+    let stem = stem_of(pages[0].name)
+    let l = std.text.lower(stem)
+    // Find the last occurrence of "page" whose suffix is only separators/digits.
+    let cut = stem.len()
+    let needle = "page"
+    let i = 0u64
+    while i + 4u64 <= l.len() {
+        if l[i..i + 4u64] == needle {
+            let j = i + 4u64
+            let ok = true
+            while j < l.len() {
+                let b = l.byte(j)
+                if !(b >= '0' && b <= '9') && b != '-' && b != '_' && b != ' ' { ok = false; break }
+                j += 1u64
+            }
+            if ok && i > 0u64 { cut = i }
+        }
+        i += 1u64
+    }
+    let prefix = stem[0..cut].clone()
+    while prefix.len() > 0u64 {
+        let last = prefix.byte(prefix.len() - 1u64)
+        if last == '-' || last == '_' || last == ' ' || last == '.' {
+            prefix = prefix[0..prefix.len() - 1u64].clone()
+        } else {
+            break
+        }
+    }
+    if prefix.is_empty() { "score" } else { prefix }
+}
+
+/// Default output path `~/Downloads/<slug>.dawproject`.
+pub fn default_output_path(pages: [PageItem]) -> str needs { std.sys.Env } {
+    let slug = derive_slug(pages)
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { "$slug.dawproject" } else { "$home/Downloads/$slug.dawproject" }
+}
+
+/// Parent directory of an output path, or "" when there is none.
+pub fn parent_dir(path: str) -> str {
+    let last = 0u64
+    let found = false
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' {
+            last = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found { "" } else if last == 0u64 { "/" } else { path[0..last].clone() }
+}
+
+/// Human-readable title fallback from a slug ("mary-did-you-know" → "Mary Did You Know").
+pub fn title_from_slug(slug: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let start_of_word = true
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        if b == '-' || b == '_' {
+            buf.push_byte(' ')
+            start_of_word = true
+        } else if start_of_word {
+            if b >= 'a' && b <= 'z' {
+                buf.push_byte(b - 32u8)
+            } else {
+                buf.push_byte(b)
+            }
+            start_of_word = false
+        } else {
+            buf.push_byte(b)
+        }
+    }
+    buf.to_str() ?? slug.clone()
+}

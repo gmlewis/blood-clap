@@ -1,0 +1,589 @@
+/// ScoreToDAW desktop app: open photos of sheet-music pages (PNG/JPG), verify their order,
+/// analyze each page with a local Ollama vision model, and write a standard `.dawproject`
+/// archive with notes, parts, tempo/time signatures, dynamics, chords, slurs, ties, repeats
+/// and cue markers.
+namespace scoretodaw
+
+const WINDOW_W: f32 = 1240.0
+const WINDOW_H: f32 = 840.0
+
+enum Msg {
+    AddPhotos
+    RemovePage(u32)
+    MoveUp(u32)
+    MoveDown(u32)
+    VerifyOrder
+    Analyze
+    CancelAnalysis
+    Tick
+    OutChanged(str)
+    ModelChanged(str)
+    UrlChanged(str)
+    Reveal
+    Quit
+}
+
+struct AppState {
+    pages: Vec<scoretodaw.pages.PageItem> = []
+    order_verified: bool = false
+    verify_msg: str = ""
+    ollama_url: str = "http://localhost:11434"
+    model: str = "deepseek-v4.1-flash:1214-cloud"
+    out_path: str = ""
+    out_edited: bool = false
+    analyzing: bool = false
+    current_page: u64 = 0u64
+    done_pages: u64 = 0u64
+    analyses: Vec<scoretodaw.ollama.PageAnalysis> = []
+    job_dir: str = ""
+    started_ns: u64 = 0u64
+    tick_scheduled: bool = false
+    export_ok: bool = false
+    report: str = ""
+    status: str = "Add photos of sheet music pages (PNG or JPG) to begin."
+}
+
+fn clipped(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let cut = s.floor_char_boundary(max_len)
+    let out = s[0..cut].clone()
+    out.push("..")
+    out
+}
+
+fn shq(v: str) -> str {
+    let safe = v.replace("'", "")
+    "'$safe'"
+}
+
+fn endpoint_of(url: str) -> str {
+    let base = url.trim().clone()
+    while base.len() > 0u64 && base.byte(base.len() - 1u64) == '/' {
+        base = base[0..base.len() - 1u64].clone()
+    }
+    if base.ends_with("/api/chat") { base } else { "$base/api/chat" }
+}
+
+fn try_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
+    }
+}
+
+fn reset_analysis(mut s: AppState) {
+    s.order_verified = false
+    s.verify_msg = ""
+    s.analyses.clear()
+    s.done_pages = 0u64
+    s.current_page = 0u64
+    s.analyzing = false
+    s.export_ok = false
+    s.report = ""
+    s.tick_scheduled = false
+}
+
+fn refresh_default_out(mut s: AppState) needs { std.sys.Env } {
+    if !s.out_edited {
+        s.out_path = scoretodaw.pages.default_output_path(s.pages.view_of())
+    }
+}
+
+fn add_paths(mut s: AppState, paths: [str]) needs { std.sys.Env, std.sys.Fs } {
+    let added = 0u64
+    for p in paths {
+        if !p.is_empty() {
+            s.pages.push(scoretodaw.pages.load_page(p))
+            added += 1u64
+        }
+    }
+    reset_analysis(mut s)
+    refresh_default_out(mut s)
+    s.status = "Added $added page(s); ${s.pages.len()} total. Check the order, then click Verify page order."
+}
+
+fn context_for_prompt(analyses: [scoretodaw.ollama.PageAnalysis]) -> (u64, f64, str, str, str) {
+    let measures = 0u64
+    let beats = 0.0f64
+    let title = ""
+    let key = ""
+    let ts = ""
+    let cur_sig = scoretodaw.project.Sig { num: 4u64, den: 4u64 }
+    for a in analyses {
+        let mpp = scoretodaw.project.page_measure_count(a)
+        match scoretodaw.project.parse_time_signature(a.time_signature) {
+            .Some(sg) => {
+                cur_sig = sg
+                if ts.is_empty() && !a.time_signature.trim().is_empty() { ts = a.time_signature.trim().clone() }
+            }
+            .None => (),
+        }
+        if title.is_empty() && !a.song_title.trim().is_empty() { title = a.song_title.trim().clone() }
+        if key.is_empty() && !a.key_signature.trim().is_empty() { key = a.key_signature.trim().clone() }
+        measures += mpp
+        beats += mpp.to_f64() * 4.0 * cur_sig.num.to_f64() / cur_sig.den.to_f64()
+    }
+    (measures, beats, title, key, ts)
+}
+
+fn spawn_detached(script_path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, script_path)
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Null
+        own_group: false
+        reset_sigpipe: true
+        detached: true
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return false }
+    match child.detach() {
+        .Ok(_pid) => true
+        .Err(std.sys.IoDetachError { child, .. }) => {
+            child.abort()
+            false
+        }
+    }
+}
+
+fn spawn_page(mut s: AppState, idx: u64) needs { std.sys.Fs, std.sys.Process } {
+    if idx >= s.pages.len() { s.analyzing = false; return }
+    let it = s.pages[idx]
+    let (mb, bb, title, key, ts) = context_for_prompt(s.analyses.view_of())
+    let prompt = scoretodaw.ollama.build_prompt(scoretodaw.ollama.PromptContext {
+        page_index: idx
+        page_total: s.pages.len()
+        filename: it.name.clone()
+        measures_before: mb
+        beats_before: bb
+        title_so_far: title
+        key_so_far: key
+        time_sig_so_far: ts
+    })
+    let bytes = try { std.sys.Fs.read(it.path)? } catch {
+        std.sys.IoError { .. } => {
+            s.analyzing = false
+            s.status = "Could not read ${it.path}."
+            return
+        }
+    }
+    let b64 = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+    let req = scoretodaw.ollama.build_request_json(s.model.clone(), prompt, b64)
+    let req_path = "${s.job_dir}/req_${idx}.json"
+    let resp_path = "${s.job_dir}/resp_${idx}.json"
+    let err_path = "${s.job_dir}/err_${idx}.txt"
+    let exit_path = "${s.job_dir}/exit_${idx}.txt"
+    let script_path = "${s.job_dir}/run_${idx}.sh"
+    let wrote_req = try { std.sys.write_text(req_path, req)?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote_req {
+        s.analyzing = false
+        s.status = "Could not write request file for page ${idx + 1u64}."
+        return
+    }
+    let script = "#!/bin/sh\n/usr/bin/curl -sS --max-time 420 -H 'Content-Type: application/json' --data-binary @${shq(req_path)} ${shq(endpoint_of(s.ollama_url))} > ${shq(resp_path)} 2> ${shq(err_path)}\necho $? > ${shq(exit_path)}\n"
+    let wrote_sh = try { std.sys.write_text(script_path, script)?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote_sh || !spawn_detached(script_path) {
+        s.analyzing = false
+        s.status = "Could not start curl for page ${idx + 1u64}."
+        return
+    }
+    s.current_page = idx
+    s.status = "Analyzing page ${idx + 1u64} / ${s.pages.len()} with ${s.model}… (0s)"
+}
+
+fn ensure_parent_dir(path: str) -> bool needs { std.sys.Fs } {
+    let parent = scoretodaw.pages.parent_dir(path)
+    if parent.is_empty() { return true }
+    try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn export_project(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.out_path.is_empty() {
+        s.out_path = scoretodaw.pages.default_output_path(s.pages.view_of())
+    }
+    if !ensure_parent_dir(s.out_path) {
+        s.export_ok = false
+        s.status = "Could not create the folder for ${s.out_path}."
+        return
+    }
+    let slug = scoretodaw.pages.derive_slug(s.pages.view_of())
+    let fallback = scoretodaw.pages.title_from_slug(slug)
+    let names: Vec<str> = Vec.new()
+    for it in s.pages { names.push(it.name.clone()) }
+    let built = scoretodaw.project.build_project(s.analyses.view_of(), names.view_of(), fallback)
+    let pxml = "${s.job_dir}/project.xml"
+    let mxml = "${s.job_dir}/metadata.xml"
+    let ok_p = try { std.sys.write_text(pxml, built.project_xml)?; true } catch { std.sys.IoError { .. } => false }
+    let ok_m = try { std.sys.write_text(mxml, built.metadata_xml)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok_p || !ok_m {
+        s.export_ok = false
+        s.status = "Could not write project XML files."
+        return
+    }
+    let _ = try { std.sys.Fs.remove(s.out_path)?; true } catch { std.sys.IoError { .. } => false }
+    let zcmd = std.sys.command("/usr/bin/zip")
+    std.sys.arg(mut zcmd, "-q")
+    std.sys.arg(mut zcmd, "-X")
+    std.sys.arg(mut zcmd, s.out_path.clone())
+    std.sys.arg(mut zcmd, "project.xml")
+    std.sys.arg(mut zcmd, "metadata.xml")
+    std.sys.in_dir(mut zcmd, s.job_dir)
+    let zres = try {
+        let o = std.sys.Process.run_status(zcmd)?
+        match o.status {
+            .Code { code } => (code.to_i64(), o.stderr.clone()),
+            _ => (-1i64, o.stderr.clone()),
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            s.export_ok = false
+            s.status = "Could not run zip."
+            return
+        }
+    }
+    if zres.0 != 16i64 && zres.0 != 0i64 {
+        s.export_ok = false
+        s.status = "zip failed (exit ${zres.0}): ${clipped(zres.1, 160u64)}"
+        return
+    }
+    if zres.0 == 16i64 {
+        // exit 16 is "nothing to do" only if the archive was somehow missing; treat as error.
+        s.export_ok = false
+        s.status = "zip reported no usable input: ${clipped(zres.1, 160u64)}"
+        return
+    }
+    s.export_ok = true
+    s.report = built.report.clone()
+    s.status = "Done — wrote ${s.out_path} (${built.note_count} notes, ${built.marker_count} cue markers)."
+}
+
+fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    match move msg {
+        .AddPhotos => {
+            let opts = ui.desktop.OpenFileOptions {
+                title: .Some("Choose sheet music photos (PNG or JPG)")
+                prompt: .Some("Add pages")
+                can_choose_files: true
+                can_choose_directories: false
+                allows_multiple: true
+                allowed_extensions: ["png", "jpg", "jpeg"]
+            }
+            let picked = try { ui.desktop.open_files(opts)? } catch {
+                e => {
+                    s.status = "Could not open the file dialog: $e"
+                    .None
+                }
+            }
+            if picked is .Some(paths) {
+                if paths.len() > 0u64 { add_paths(mut s, paths.view_of()) }
+            }
+        }
+        .RemovePage(i) => {
+            let idx = i.to_u64()
+            if idx < s.pages.len() {
+                let removed = try { s.pages.remove(idx)?; true } catch { NotFound { .. } => false }
+                if removed {
+                    reset_analysis(mut s)
+                    refresh_default_out(mut s)
+                    s.status = "Removed page ${idx + 1u64}; ${s.pages.len()} page(s) remain. Verify the order again."
+                }
+            }
+        }
+        .MoveUp(i) => {
+            let idx = i.to_u64()
+            if idx > 0u64 && idx < s.pages.len() {
+                s.pages.swap(idx, idx - 1u64)
+                reset_analysis(mut s)
+                refresh_default_out(mut s)
+                s.status = "Moved page ${idx + 1u64} up. Verify the order again."
+            }
+        }
+        .MoveDown(i) => {
+            let idx = i.to_u64()
+            if idx + 1u64 < s.pages.len() {
+                s.pages.swap(idx, idx + 1u64)
+                reset_analysis(mut s)
+                refresh_default_out(mut s)
+                s.status = "Moved page ${idx + 1u64} down. Verify the order again."
+            }
+        }
+        .VerifyOrder => {
+            let v = scoretodaw.pages.verify_order(s.pages.view_of())
+            s.order_verified = v.0
+            s.verify_msg = v.1.clone()
+            s.status = v.1
+        }
+        .Analyze => {
+            if s.order_verified && s.pages.len() > 0u64 && !s.analyzing {
+                s.analyses.clear()
+                s.done_pages = 0u64
+                s.export_ok = false
+                s.report = ""
+                let now = std.perf.now_ns()
+                s.started_ns = now
+                s.job_dir = "/tmp/scoretodaw_ui_${std.sys.Process.pid()}_${now}"
+                let made = try { std.sys.Fs.make_dir_all(s.job_dir)?; true } catch { std.sys.IoError { .. } => false }
+                if !made {
+                    s.status = "Could not create work directory ${s.job_dir}."
+                } else {
+                    s.analyzing = true
+                    spawn_page(mut s, 0u64)
+                }
+            }
+        }
+        .CancelAnalysis => {
+            if s.analyzing {
+                s.analyzing = false
+                s.tick_scheduled = false
+                s.status = "Analysis cancelled after ${s.done_pages} page(s). Click Analyze pages to start over."
+            }
+        }
+        .Tick => {
+            s.tick_scheduled = false
+            if !s.analyzing { return }
+            let idx = s.current_page
+            let exit_path = "${s.job_dir}/exit_${idx}.txt"
+            let done = try { std.sys.Fs.exists(exit_path)? } catch { std.sys.IoError { .. } => false }
+            if !done {
+                let secs = (std.perf.now_ns() - s.started_ns) / 1000000000u64
+                s.status = "Analyzing page ${idx + 1u64} / ${s.pages.len()} with ${s.model}… (${secs}s, ${s.done_pages} page(s) done)"
+            } else {
+                let code_txt = try_read_text(exit_path) ?? ""
+                let code = std.num.parse_i64(code_txt.trim()) ?? -1i64
+                if code != 0i64 {
+                    let err_path = "${s.job_dir}/err_${idx}.txt"
+                    let err_txt = try_read_text(err_path) ?? ""
+                    s.analyzing = false
+                    s.status = "Analysis failed on page ${idx + 1u64} (curl exit ${code}): ${clipped(err_txt.trim(), 160u64)}"
+                } else {
+                    let resp_path = "${s.job_dir}/resp_${idx}.json"
+                    let resp_txt = try_read_text(resp_path) ?? ""
+                    let inner_res = scoretodaw.ollama.parse_ollama_response(resp_txt)
+                    let inner = match inner_res {
+                        .Ok(v) => v,
+                        .Err(e) => {
+                            s.analyzing = false
+                            s.status = "Page ${idx + 1u64} response error: ${clipped(e.message, 160u64)}"
+                            return
+                        }
+                    }
+                    let a = match scoretodaw.ollama.parse_page_analysis(inner) {
+                        .Ok(v) => v,
+                        .Err(e) => {
+                            s.analyzing = false
+                            s.status = "Page ${idx + 1u64} JSON error: ${clipped(e.message, 160u64)}"
+                            return
+                        }
+                    }
+                    s.analyses.push(move a)
+                    s.done_pages += 1u64
+                    if s.done_pages >= s.pages.len() {
+                        s.analyzing = false
+                        export_project(mut s)
+                    } else {
+                        let next = s.done_pages
+                        spawn_page(mut s, next)
+                    }
+                }
+            }
+        }
+        .OutChanged(v) => {
+            s.out_edited = true
+            s.out_path = v
+        }
+        .ModelChanged(v) => s.model = v,
+        .UrlChanged(v) => s.ollama_url = v,
+        .Reveal => {
+            if s.export_ok && !s.out_path.is_empty() {
+                try { ui.desktop.reveal_file(s.out_path)? } catch { e => { let _ = e; () } }
+            }
+        }
+        .Quit => cmds.quit()
+    }
+    if s.analyzing && !s.tick_scheduled {
+        s.tick_scheduled = true
+        cmds.after(std.time.millis(400), Msg.Tick)
+    }
+}
+
+fn init_state() -> AppState {
+    AppState {}
+}
+
+fn preload_env(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("SCORETODAW_URL") {
+        .Some(v) => if !v.is_empty() { s.ollama_url = v },
+        .None => (),
+    }
+    match std.sys.Env.var("SCORETODAW_MODEL") {
+        .Some(v) => if !v.is_empty() { s.model = v },
+        .None => (),
+    }
+    match std.sys.Env.var("SCORETODAW_PAGES") {
+        .Some(v) => {
+            if !v.is_empty() {
+                for part in v.split(":") {
+                    if !part.is_empty() { s.pages.push(scoretodaw.pages.load_page(part)) }
+                }
+                reset_analysis(mut s)
+                s.out_path = scoretodaw.pages.default_output_path(s.pages.view_of())
+                match std.sys.Env.var("SCORETODAW_OUT") {
+                    .Some(o) => if !o.is_empty() { s.out_path = o; s.out_edited = true },
+                    .None => (),
+                }
+                s.status = "Loaded ${s.pages.len()} page(s). Check the order, then click Verify page order."
+            }
+        }
+        .None => (),
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0f32) })
+    let title = v.style(ui.Style { font: ui.Font.sized(24.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let heading = v.style(ui.Style { font: ui.Font.sized(14.0f32, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let body = v.style(ui.Style { color: .Some(t.text) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let accent_text = v.style(ui.Style { color: .Some(t.accent), font: ui.Font.sized(12.5f32, ui.FACE_MEDIUM) })
+    let card = v.style(ui.Style {
+        radius: 12.0f32
+        corners: .Squircle
+        bg: .Some(t.surface)
+        border_w: 1.0f32
+        border: .Some(t.border)
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+    })
+    let primary_sm = ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0f32 }
+
+    v.col("root", ui.Box { h: .Fill, gap: 12.0f32, style: root }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 12.0f32 }) { mut v =>
+            v.col("header_text", ui.Box { gap: 2.0f32 }) { mut v =>
+                v.text("title", "ScoreToDAW", title)
+                v.text("subtitle", "Turn photos of sheet music into a Bitwig DAWproject: vision analysis of notes, tempo, dynamics, chords, slurs, ties and form.", muted)
+            }
+            v.space()
+            let phase = if s.export_ok { "● Exported" } else if s.analyzing { "● Analyzing" } else if s.order_verified { "● Ready to analyze" } else { "○ Add & verify pages" }
+            v.text("phase", phase, if s.export_ok { accent_text } else { muted })
+        }
+
+        v.row("main", ui.Box { gap: 12.0f32, h: .Fill }) { mut v =>
+            v.col("left", ui.Box { w: .Fixed(560.0f32), h: .Fill, gap: 12.0f32 }) { mut v =>
+                // Pages
+                v.col("card_pages", ui.Box { style: card, gap: 8.0f32, h: .Fill }) { mut v =>
+                    v.row("pages_head", ui.Box { align: .Center }) { mut v =>
+                        v.text("h1", "1 · Sheet-music pages", heading)
+                        v.space()
+                        ui.kit.button(mut v, "add", "Add photos…", primary_sm, .Dark, Msg.AddPhotos)
+                    }
+                    v.scroll("pages_scroll", ui.Box { h: .Fill, gap: 4.0f32 }) { mut v =>
+                        if s.pages.is_empty() {
+                            v.text("empty", "No pages yet. Click Add photos… and choose PNG or JPG photos of every page, in order.", muted)
+                        }
+                        for i in 0..s.pages.len() {
+                            let hint_txt = if s.pages[i].hint >= 0i64 { "p.${s.pages[i].hint}" } else { "no page #" }
+                            let valid_txt = if s.pages[i].valid { "✓ valid" } else { "✗ ${s.pages[i].error}" }
+                            let row_st = v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(0x202024u32, 1.0f32))
+                                radius: 8.0f32
+                                pad: ui.Insets.xy(8.0f32, 5.0f32)
+                            })
+                            v.row_ix(i, ui.Box { gap: 6.0f32, align: .Center, style: row_st }) { mut v =>
+                                v.col("ix", ui.Box { w: .Fixed(26.0f32) }) { mut v => v.text("i", "${i + 1u64}", muted) }
+                                v.col("nm", ui.Box { w: .Fill, gap: 1.0f32 }) { mut v =>
+                                    v.text("n", clipped(s.pages[i].name, 36u64), body)
+                                    v.text("sub", "$hint_txt · ${s.pages[i].size_kb} KB · $valid_txt", muted)
+                                }
+                                ui.kit.button(mut v, "up${i}", "↑", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0f32, disabled: i == 0u64 || s.analyzing }, .Dark, Msg.MoveUp(i.to_u32()))
+                                ui.kit.button(mut v, "dn${i}", "↓", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0f32, disabled: i + 1u64 >= s.pages.len() || s.analyzing }, .Dark, Msg.MoveDown(i.to_u32()))
+                                ui.kit.button(mut v, "rm${i}", "✕", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0f32, disabled: s.analyzing }, .Dark, Msg.RemovePage(i.to_u32()))
+                            }
+                        }
+                    }
+                    v.row("verify_row", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        ui.kit.button(mut v, "verify", "Verify page order", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0f32, disabled: s.pages.is_empty() || s.analyzing }, .Dark, Msg.VerifyOrder)
+                        if s.order_verified {
+                            v.text("vok", "✓ Order verified", accent_text)
+                        } else if !s.verify_msg.is_empty() {
+                            v.text("vbad", "✗ Not verified", muted)
+                        }
+                    }
+                    if !s.verify_msg.is_empty() { v.text("vmsg", clipped(s.verify_msg, 170u64), muted) }
+                }
+
+                // Settings
+                v.col("card_settings", ui.Box { style: card, gap: 8.0f32 }) { mut v =>
+                    v.text("h2", "2 · Vision analysis & output", heading)
+                    v.row("fields1", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        v.field("url", "Ollama URL", s.ollama_url, ui.FieldSpec { w: .Fixed(200.0f32), h: .Fixed(32.0f32) }, { move val => Msg.UrlChanged(val) })
+                        v.field("model", "Vision model", s.model, ui.FieldSpec { w: .Fixed(312.0f32), h: .Fixed(32.0f32) }, { move val => Msg.ModelChanged(val) })
+                    }
+                    v.field("out", "Output .dawproject", s.out_path, ui.FieldSpec { w: .Fixed(520.0f32), h: .Fixed(32.0f32) }, { move val => Msg.OutChanged(val) })
+                    v.row("actions", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        let analyze_label = if s.analyzing { "Analyzing…" } else { "Analyze pages & export" }
+                        ui.kit.button(mut v, "analyze", analyze_label, ui.kit.ButtonStyle {
+                            kind: .Primary, size: .Lg, radius: 10.0f32, fill: true, disabled: !(s.order_verified && !s.analyzing && s.pages.len() > 0u64)
+                        }, .Dark, Msg.Analyze)
+                        ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, size: .Lg, radius: 10.0f32, disabled: !s.analyzing }, .Dark, Msg.CancelAnalysis)
+                        ui.kit.button(mut v, "reveal", "Reveal output", ui.kit.ButtonStyle { kind: .Secondary, size: .Lg, radius: 10.0f32, disabled: !s.export_ok }, .Dark, Msg.Reveal)
+                    }
+                    if s.analyzing {
+                        let frac = if s.pages.len() > 0u64 { s.done_pages.to_f32() / s.pages.len().to_f32() } else { 0.0f32 }
+                        ui.kit.progress_bar(mut v, "prog", frac, 0.0f32, .Dark)
+                    }
+                    v.text("hint2", "The model must support vision (default deepseek-v4.1-flash:1214-cloud on the local Ollama server). Pages are sent as base64 JSON to /api/chat one at a time so measure numbering continues across pages.", muted)
+                }
+            }
+
+            // Right column: report + per-page features
+            v.col("right", ui.Box { w: .Fill, h: .Fill, gap: 12.0f32 }) { mut v =>
+                v.col("card_report", ui.Box { style: card, gap: 6.0f32, h: .Fill }) { mut v =>
+                    v.text("h3", "Analysis report & extracted features", heading)
+                    v.scroll("report_scroll", ui.Box { h: .Fill, gap: 3.0f32 }) { mut v =>
+                        if s.report.is_empty() {
+                            v.text("rep0", "After every page is analyzed, the extracted features appear here: title, composer, key and time signature, tempo, instruments, parts, notes, chords, dynamics, tempo/time changes, slurs, ties, repeats and model observations.", muted)
+                            if s.analyses.len() > 0u64 {
+                                v.text("rep_partial", "Pages analyzed so far: ${s.analyses.len()} / ${s.pages.len()}", accent_text)
+                            }
+                        } else {
+                            let lines = s.report.split("\n")
+                            for li in 0..lines.len() {
+                                if !lines[li].is_empty() { v.text("rl${li}", clipped(lines[li], 112u64), body) }
+                            }
+                        }
+                    }
+                }
+                v.col("card_pages_features", ui.Box { style: card, gap: 6.0f32, h: .Fixed(190.0f32) }) { mut v =>
+                    v.text("h4", "Per-page features", heading)
+                    v.scroll("feat_scroll", ui.Box { h: .Fill, gap: 3.0f32 }) { mut v =>
+                        if s.analyses.is_empty() {
+                            v.text("nf0", "No pages analyzed yet.", muted)
+                        }
+                        for i in 0..s.analyses.len() {
+                            v.text("pf${i}", clipped(scoretodaw.project.describe_page(s.analyses[i], i), 110u64), muted)
+                        }
+                    }
+                }
+            }
+        }
+
+        v.row("footer", ui.Box { gap: 10.0f32, align: .Center }) { mut v =>
+            v.text("status", clipped(s.status, 150u64), muted)
+            v.space()
+            ui.kit.button(mut v, "quit", "Quit", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0f32 }, .Dark, Msg.Quit)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } {
+            let initial = init_state()
+            preload_env(mut initial)
+            ui.app.run("ScoreToDAW", WINDOW_W, WINDOW_H, move initial, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+        }
+    }
+}
