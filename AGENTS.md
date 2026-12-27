@@ -388,6 +388,16 @@ numpy/Pillow and are optional (outputs checked in).
   main amp×0.72, partner amp×0.26 (partner level `Shimmer=0.20+0.65p`; detune
   `±(0.0011+0.00025n)/2 × (0.15+1.7p)`; partner tau×0.86; small partner phases). Fundamental
   centered; upper pairs spread in stereo.
+- **Low-note pitch reinforcement**: below middle C (`LOW_REF_HZ=261.6256`, MIDI 60 = 261.6 Hz;
+  Bitwig calls this C3, so Bitwig F2 = key 53 = 174.6 Hz) only the fundamental pair
+  (`MODE_OCT<0.2`) is lifted by `boost = clamp(1 + LOW_BOOST*low_t, 1, LOW_BOOST_MAX)` with
+  `low_t = clamp(log2(LOW_REF_HZ/f0)*0.5)` (LOW_BOOST=5.0, LOW_BOOST_MAX=3.0), and all mode
+  gains are scaled by `sqrt(sum_e / (sum_e + (boost²-1)*sum_fe))` so total modal energy /
+  loudness stays matched. Upper inharmonic partials are **never rolled off** (the original
+  chime timbre is preserved; at F2 they stay at their original relative ratios, just scaled
+  together with the note). F3+ (349 Hz and up) is bit-identical (`low_t = 0`). This counters
+  equal-loudness/small-speaker attenuation of the 174.6 Hz fundamental that previously made
+  F2 sound dominated by its 2.756×/5.404× partials.
 - **DSP**: 32 voices × 20 complex modes (640 total; state 131072 bytes); per-note
   `f = midi_hz(key)·tune·ratio^stretch·(1+detune)`, `ratio^stretch = fast_exp2(MODE_OCT·stretch)`;
   `tau_pitch = exp2(log2(261.6256/f0)·0.45)` clamp 0.45–1.8; high modes (oct>2) decay ×
@@ -415,9 +425,18 @@ numpy/Pillow and are optional (outputs checked in).
   1.77–2.03×; inharmonic uppers 3.77, 4.0, 4.72, 5.69, 6.0, 7.03, 8.38, 9.64, 9.87, 10.89×
   plus fast-decaying 11.49–28.14×; split doublets up to ~18 Hz apart. Base ratios only in
   `MODE_RATIO`; `MODE_DETUNE` ±split/2 applied once in `note_on`:
-  `f = f0*ratio*(1 + detune*shimmer_scale)`. Default Shimmer .5 => `shimmer_scale=1.0`,
-  `partner_weight=1.0`; `shimmer_scale=.35+1.30p`, `partner_weight=.25+1.50p`;
-  `MODAL_GAIN=.30`.
+  `f = f0*ratio*(1 + detune*shimmer_scale)`.
+- **Low-note pitch reinforcement**: same below-middle-C scheme as Chimes but with
+  `LOW_BOOST=5.0`, `LOW_BOOST_MAX=4.0` and the same energy normalization; only the 1× prime
+  pair (`MODE_OCT<0.2`) is lifted, all upper partials (including the 1.77–2.03× cluster) are
+  kept at their original relative levels (scaled together with the note by `energy_norm`,
+  which is ~0.85–0.91 at F2; upper partials are only ~1–3 dB lower overall). F3 and above are
+  bit-identical (`low_t = 0`). At Bitwig F2 (key 53, 174.6 Hz) the 1× prime is ~2× stronger
+  and the upper partials keep their original ratios. Note Gong is deliberately anchored to
+  the fitted gong's D2 (73.68 Hz, ~+6c vs A440) because the user wanted D2 unchanged;
+  Chimes/Handbell fundamentals measure within ~1c of equal temperament. Default Shimmer .5
+  => `shimmer_scale=1.0`, `partner_weight=1.0`; `shimmer_scale=.35+1.30p`,
+  `partner_weight=.25+1.50p`; `MODAL_GAIN=.30`.
 - **Strike**: short contact click + rubber thock: `prev_noise` mallet one-pole LP →
   `prev_noise_slow` LP2; `prev_noise_raw` slow average α .12 gives `hp=nf-slow`;
   `(lp2*.45 + hp*1.25)*strike`, envelope tau .010 s. Defaults: Volume .5, Tune .5, Bright .5,

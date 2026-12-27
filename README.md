@@ -266,6 +266,10 @@ blood run tools.modal_chimes.main -- --out ~/Documents/SoundMatch
 - 32-voice polyphony (`clap.voice-info` reports 32 voices/capacity), velocity-dependent
   brightness/level, pitch-dependent decay, short
   low-passed mallet noise, stereo-spread partials, global low-pass tone + soft-clip drive.
+- Below middle C (261.6 Hz) only the fundamental is reinforced (energy-normalized to preserve
+  loudness) so low chimes are heard at their true pitch despite equal-loudness/speaker rolloff;
+  all upper inharmonic partials keep their original relative levels and timbre, and middle C
+  and above are bit-identical to the original.
 - 14 macro parameters: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
   Shimmer, Stretch, Tone, Drive, Width, Clang. CLAP state `MGP1` + 14 doubles, preset-load.
 - **GUI** (`clap.gui`): 1040×660 window (macOS Cocoa or Linux Blood `pkg/ui`) with a ray-traced image of a freestanding
@@ -292,7 +296,10 @@ blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
   needed to build). The dominant partials are 3× (1570 Hz), 1× (523 Hz), and 2× (1046 Hz), with
   a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper partials (3.77×,
   4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus fast-decaying 11.5–28×
-  shimmer). Each partial has a split doublet for slow shimmer/beating; the strike is a short
+  shimmer). Each partial has a split doublet for slow shimmer/beating. Below middle C
+  (261.6 Hz) only the 1× prime is reinforced (energy-normalized to preserve loudness) so low
+  bells are heard at their true pitch; all upper partials keep their original relative levels
+  and timbre, and middle C and above are bit-identical to the original. The strike is a short
   contact click + soft "thock".
 - **Gyratory swing** (simulates circular motion away/up/back): directional-projection tremolo
   (`Swing Depth`), timbral brightness sweep as high partials beam differently (`Tone Sweep`),
