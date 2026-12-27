@@ -201,9 +201,8 @@ even under Finder's minimal `PATH`.
 
 ## Modal Gong (modal-resonator CLAP synth)
 
-A dedicated modal synthesizer fitted from a short recording of a struck gong. The development
-fit used a third-party gong recording that is **not** redistributed, so pass your own WAV and
-the strike time (`--strike`, seconds from the start of the clip):
+A dedicated modal synthesizer fitted from a short recording of a struck gong. Pass a gong WAV
+and the strike time (`--strike`, seconds from the start of the clip):
 
 ```sh
 python3 tools/modal_gong.py path/to/gong-hit.wav \
@@ -226,13 +225,10 @@ measured modes and adds:
 - Root key D2 (~73.4 Hz) plays the fitted frequencies; all notes transpose the modal bank.
 
 The generator writes `~/Documents/SoundMatch/ModalGong.source` and builds
-`.../dist/ModalGong.clap` (install with `tools/install_plugin.sh <bundle>`). Preview render:
-`~/Documents/SoundMatch/modal-gong-preview.wav`. Validate headless with:
+`.../dist/ModalGong.clap` (install with `tools/install_plugin.sh <bundle>`). Validate with:
 
 ```sh
-cc -std=c11 -O2 -Ivendor/clap/include tests/modal_host.c -ldl -o /tmp/modal_host
-/tmp/modal_host path/to/ModalGong.clap/Contents/MacOS/ModalGong
-clap-validator validate path/to/ModalGong.clap
+tools/validate_modal.sh path/to/ModalGong.clap
 ```
 
 ## Orchestral Chimes (tubular-bell modal synth)
@@ -250,16 +246,15 @@ python3 tools/modal_chimes.py --out ~/Documents/SoundMatch
   low-passed mallet noise, stereo-spread partials, global low-pass tone + soft-clip drive.
 - 14 macro parameters: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
   Shimmer, Stretch, Tone, Drive, Width, Clang. CLAP state `MGP1` + 14 doubles, preset-load.
-- **GUI** (`clap.gui`, Cocoa): 1040×660 Retina window with a ray-traced image of a freestanding
+- **GUI** (`clap.gui`): 1040×660 window (macOS Cocoa or Linux Blood `pkg/ui`) with a ray-traced image of a freestanding
   orchestral chimes stand (18 graduated brass tubes, dark wooden frame, casters) struck near the
   top rim by a tiny wooden judge's gavel (`tools/make_chimes_hero.py` →
   `assets/chimes_hero.png/.jpg`), 14 custom draggable knobs (double-click resets), a
   **TEST · STRIKE C4** button, and tube-click playing (click a tube for chromatic C4–F5).
   Works embedded in Bitwig Studio and as a floating window via **Plugin UI** in CLAP Harness.
-- Add `--no-gui` for a headless build without the Cocoa GUI, or `--no-build` to only write the
-  generated project. Previews after rendering: `~/Documents/SoundMatch/chimes-preview.wav`
-  (arpeggio) and `chimes-c4.wav` (single C4). Validate with `tests/modal_host.c` +
-  `clap-validator` (35/44, 0 failed); see [Headless trainer and validators](#headless-trainer-and-validators).
+- Add `--no-gui` for a headless build or `--no-build` to only write the generated project.
+  Validate with `tools/validate_modal.sh <bundle>`; see
+  [Headless trainer and validators](#headless-trainer-and-validators).
 
 ## Handbell Choir (gyratory handbell modal synth)
 
@@ -270,15 +265,13 @@ ringing):
 python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
 ```
 
-- **Bell model**: modal table fitted to a user-supplied C5 handbell reference recording (the
-  reference audio is not redistributed; the fitted parameter table is embedded in
-  `tools/modal_handbell.py`, so no audio input is needed to build): 30 partial entries × split
-  doublets = 60 modes × 8 voices. The dominant partials are 3× (1570 Hz), 1× (523 Hz) and 2×
-  (1046 Hz), with a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper
-  partials (3.77×, 4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus
-  fast-decaying 11.5–28× shimmer). Each partial has a split doublet whose beating reproduces the
-  recording's warble/shimmer; the strike is a short contact click + soft "thock". At C5 the
-  rendered spectrum matches the reference's attack/early/late band balance and centroid.
+- **Bell model**: 30 partial entries × split doublets = 60 modes × 8 voices, fitted to a C5
+  cast handbell; the parameter table is embedded in `tools/modal_handbell.py` (no audio input
+  needed to build). The dominant partials are 3× (1570 Hz), 1× (523 Hz), and 2× (1046 Hz), with
+  a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper partials (3.77×,
+  4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus fast-decaying 11.5–28×
+  shimmer). Each partial has a split doublet for slow shimmer/beating; the strike is a short
+  contact click + soft "thock".
 - **Gyratory swing** (simulates circular motion away/up/back): directional-projection tremolo
   (`Swing Depth`), timbral brightness sweep as high partials beam differently (`Tone Sweep`),
   per-partial phase-shift/chorus modulation (`Phase`), stereo swirl panning, a very subtle
@@ -287,7 +280,7 @@ python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
 - **18 macro parameters**: Volume, Tune, Brightness, Decay, Release, Attack, Strike,
   Mallet Tone, Shimmer, Tone, Drive, Width, Swing Rate, Swing Depth, Tone Sweep, Doppler,
   Phase, Room.
-- **GUI** (`clap.gui`, Cocoa): 1040×660 Retina window with a ray-traced shiny bronze handbell
+- **GUI** (`clap.gui`): 1040×660 window (macOS Cocoa or Linux Blood `pkg/ui`) with a ray-traced shiny bronze handbell
   swinging inside golden motion-swirl arcs (`tools/make_handbell_hero.py` →
   `assets/handbell_hero.png/.jpg`). The render shows a genuine hollow underside (inner bronze
   shell, rim wall) with a small (~1 inch) matte-black rubber clapper disk with sharp edges,
@@ -296,9 +289,7 @@ python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
   knobs (double-click resets), and **TEST · STRIKE C4** (clicking the bell also strikes it).
   Works embedded in Bitwig Studio and as a floating window via **Plugin UI** in CLAP Harness.
 - Add `--no-gui` for a headless build or `--no-build` to only write the generated project.
-  Previews after rendering: `~/Documents/SoundMatch/handbell-c5.wav` (direct A/B against the
-  reference C5), `handbell-c4.wav`, and `handbell-preview.wav` (arpeggio). Validate with
-  `tests/modal_host.c` + `clap-validator` (35/44, 0 failed).
+  Validate with `tools/validate_modal.sh <bundle>`.
 
 ## Try plugins in Bitwig Studio
 
@@ -315,14 +306,11 @@ objects locally; the optional second argument is macOS/`scp`-oriented. CLAP Harn
 `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, and `CLAP_PATH`.
 
 The modal plugins (`ModalGong.clap`, `OrchestralChimes.clap`, `HandbellChoir.clap`) are built by
-the generators above. The SoundMatch plugins (`SoundMatch-bell-wav.clap` and
-`SoundMatch-pluck-wav.clap`) are build outputs generated from the included fixtures
-`testdata/bell.wav` and `testdata/pluck.wav` with SoundMatch.app or the headless trainer; they
-are not checked in. (A gong-trained variant used a private recording and is not included; run
-SoundMatch on your own gong WAV to make one.) In Bitwig: rescan plugins, add the instrument on an
-instrument track, play notes (standard tuning: C4 = 261.63 Hz, A4 = 440 Hz; SoundMatch learns the
-nearest MIDI root key — bell on C5, pluck on A3 — and transposes cleanly across the keyboard), and
-tweak the knobs. Plugins pass `clap-validator` (35/44; 0 failed, 9 skipped optional extensions) and
+the generators above. SoundMatch plugins (`SoundMatch-bell-wav.clap`, `SoundMatch-pluck-wav.clap`)
+are generated from `testdata/bell.wav` and `testdata/pluck.wav` with SoundMatch.app or the headless
+trainer. In Bitwig: rescan plugins, add the instrument on an instrument track, play notes
+(standard tuning: C4 = 261.63 Hz, A4 = 440 Hz; SoundMatch learns the nearest MIDI root key — bell
+on C5, pluck on A3 — and transposes cleanly across the keyboard), and tweak the knobs. Plugins pass `clap-validator` (35/44; 0 failed, 9 skipped optional extensions) and
 the standalone host. Generated SoundMatch plugins implement `clap.preset-load/2` (and `.draft/2`)
 for non-`.clap-preset` preset files, and `clap.state.load` accepts either `SMP1` + parameter
 doubles (restore parameters) or the `SMDF` default-state marker (keep the baked-in learned
@@ -395,9 +383,8 @@ host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-o
 - Network is **not** needed: `pkg/` vendors the required Blood UI packages (`ui`, `ui.app`,
   `ui.desktop` and dependencies); `vendor/clap/` and `harness/clap/` vendor the official CLAP
   1.2.2 headers (MIT).
-- Reference recordings used to fit the Modal Gong and Handbell Choir models are **not**
-  redistributed; the fitted modal tables are embedded in the generators, so building the
-  plugins does not need those audio files.
+- The modal generators embed their fitted parameter tables; no reference audio files are
+  required to build them.
 
 ## Building the modal CLAP plugins (macOS and Linux)
 
@@ -525,7 +512,7 @@ is on `PATH`, run it against the bundle/shared object; otherwise they print an i
   the vendored CLAP headers, and links
   `cc -dynamiclib -Wl,-force_load,libsmplugin.a shim.o -o dist/<Name>.clap/Contents/MacOS/<Name>`.
   (A data symbol like `clap_entry` cannot be exported by `blood build --emit cdylib`, which is
-  why the staticlib + explicit link step is used — see `AGENTS.md`.)
+  why the staticlib + explicit link step is used.)
 
 ## Tests
 
@@ -534,7 +521,7 @@ blood test -k soundmatch     # 22 tests: synth, WAV I/O, features, optimizer, co
 blood test -k clap_harness   # 2 tests: keyboard/note helpers, path/text helpers
 blood test -k scoretodaw     # 5 tests: escaping, time sigs/pitches, JSON decode, XSD-valid DAWproject, pages
 blood check
-blood lint src harness scoretodaw
+blood lint src harness scoretodaw modal_gui_linux
 ```
 
 The codegen/pipeline tests write a plugin project to a temp dir, run `blood build` on it, and
@@ -548,7 +535,7 @@ src/                     SoundMatch app (Blood)
   synth.blood            instrument model (shared with generated plugins)
   features.blood         STFT/band/envelope features + reward
   optimizer.blood        CEM policy search, prior patch, pitch grid
-  io.blood               WAV codec, target loading/trim/normalize, afplay playback
+  io.blood               WAV codec, target loading/trim/normalize, platform playback
   paths.blood            runtime path resolution
   codegen.blood          generated CLAP plugin project (Blood + C shim) and build
   main.blood             desktop UI (pkg/ui)
@@ -566,7 +553,7 @@ scoretodaw/              ScoreToDAW app (Blood UI, Ollama client, DAWproject bui
 harness/                 CLAP Harness app (Blood UI + C host engine)
   package.blood
   main.blood             plugin browser, knob grid, keyboard, state/audio controls
-  host_engine.c          CLAP host + AudioQueue engine exposed as hx_* C ABI
+  host_engine.c          CLAP host + CoreAudio/ALSA engine exposed as hx_* C ABI
   clap/                  vendored CLAP 1.2.2 headers for host_engine.c
   harness_tests.blood
 modal_gui_linux/         Blood pkg/ui Linux plugin GUI helper (hero, knobs, TEST, IPC)
@@ -574,11 +561,11 @@ tests/clap_host.c        standalone CLAP host harness for generated SoundMatch p
 tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell
 tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
 tools/
-  modal_gong.py          modal partial fitter + Blood/C/ObjC CLAP plugin generator
-  modal_chimes.py        tubular-bell chimes Blood/C/ObjC CLAP plugin generator
+  modal_gong.py          modal partial fitter + Blood/C/ObjC/macOS + Blood UI Linux generator
+  modal_chimes.py        tubular-bell chimes generator (Blood DSP + C shim + Cocoa/Blood UI)
   chimes_gui.m           Orchestral Chimes Cocoa GUI (hero, 14 knobs, tube-click, Test)
   make_chimes_hero.py    ray-traced chimes stand + judge's gavel hero renderer
-  modal_handbell.py      handbell modal + gyratory swing CLAP plugin generator
+  modal_handbell.py      handbell modal + gyratory swing generator (Cocoa/Blood UI)
   handbell_gui.m         Handbell Choir Cocoa GUI (hero, 18 knobs, Test)
   make_handbell_hero.py  ray-traced handbell + swirl arcs hero renderer
   modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
@@ -619,8 +606,6 @@ Third-party components and provenance:
 - `pkg/` contains vendored Blood packages copied from
   [anomalyco/blood](https://github.com/anomalyco/blood), MIT License — see `pkg/LICENSE.blood`.
 - `testdata/bell.wav` and `testdata/pluck.wav` are small audio fixtures used by tests.
-- Reference recordings used to fit the Modal Gong and Handbell Choir modal tables are not
-  included in this repository; only the fitted parameter tables and original ray-traced hero
-  artwork (`assets/*_hero.*`, generated by `tools/make_*_hero.py`) are redistributed.
-- `AGENTS.md` is internal working notes from development; it contains personal build/host
-  paths and upstream research notes and may be removed or sanitized for a public mirror.
+- No third-party audio recordings are included. The Modal Gong and Handbell Choir generators
+  embed fitted parameter tables, and the hero/mascot artwork (`assets/*_hero.*`,
+  `assets/blood-clap-mascot.png`) is rendered by scripts in `tools/`.
