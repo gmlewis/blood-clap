@@ -58,7 +58,12 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
         smoothing
         extra_sigma
     }
-    let hint = soundmatch.optimizer.grid_pitch(feats, t.sample_rate, t.samples.len())
+    // Optional 9th arg: normalized initial pitch in [0, 1] (defaults to the grid-pitch sweep).
+    let hint = if args.len() > 8u64 {
+        parse_f32(args[8], 0.5f32)
+    } else {
+        soundmatch.optimizer.grid_pitch(feats, t.sample_rate, t.samples.len())
+    }
     let prior = soundmatch.optimizer.prior_params()
     prior[soundmatch.synth.P_PITCH] = hint
     let initial = soundmatch.optimizer.score_params(feats, prior, t.sample_rate, t.samples.len())
