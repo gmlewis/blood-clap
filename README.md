@@ -149,6 +149,33 @@ When launched from `SoundMatch.app`, the bundle carries `src/synth.blood` and th
 under `Contents/Resources/`, and `blood` is found at `~/.local/bin/blood` or `~/.blood/bin/blood`
 even under Finder's minimal `PATH`.
 
+## Modal Gong (modal-resonator CLAP synth)
+
+A dedicated modal synthesizer fitted from `~/Downloads/top-gun-gong.wav`:
+
+```sh
+python3 tools/modal_gong.py ~/Downloads/top-gun-gong.wav \
+  --out ~/Documents/SoundMatch --strike 0.56 --modes 64
+```
+
+It extracts the 64 strongest exponentially-decaying inharmonic partials (frequency, phase,
+amplitude, decay, stereo gains) from the strike window, generates a Blood modal DSP plugin
+(`~/Documents/SoundMatch/ModalGong.source`) plus C CLAP shim, and builds `ModalGong.clap`.
+Rather than searching a generic subtractive synth, the modal bank directly reproduces the
+measured modes and adds:
+
+- 15 macro parameters: Volume, Tune, Inharmony (stretches mode ratios), Brightness (spectral
+  tilt), Decay (scale decay times), Attack, Release (key-up damping), Tone (SVF low-pass),
+  Resonance, Drive, Strike noise level/decay, Air noise level/decay, Width (stereo).
+- 4-voice polyphony with quietest-voice stealing, stereo modal output, and a state format
+  (`MGP1` + 15 f64) compatible with CLAP state and `.clap-preset` loading.
+- Root key D2 (~73.4 Hz) plays the fitted frequencies; all notes transpose the modal bank.
+
+Installed as `ModalGong.clap` locally (`~/Library/Audio/Plug-Ins/CLAP`) and on
+`glenn-macm2pro`. Preview render: `~/Documents/SoundMatch/modal-gong-preview.wav`. Validate with
+`cc -std=c11 -Ivendor/clap/include tests/modal_host.c -ldl -o /tmp/modal_host` and
+`/tmp/modal_host path/to/ModalGong.clap/Contents/MacOS/ModalGong`, plus `clap-validator`.
+
 ## Try plugins in Bitwig Studio
 
 Copy a built bundle to `~/Library/Audio/Plug-Ins/CLAP` (or to the Mac running Bitwig):
@@ -277,8 +304,11 @@ harness/                 CLAP Harness app (Blood UI + C host engine)
   host_engine.c          CLAP host + AudioQueue engine exposed as hx_* C ABI
   clap/                  vendored CLAP 1.2.2 headers for host_engine.c
   harness_tests.blood
-tests/clap_host.c        standalone CLAP host harness for generated plugins
+tests/clap_host.c        standalone CLAP host harness for generated SoundMatch plugins
+tests/modal_host.c       standalone CLAP host harness for ModalGong
 tools/
+  modal_gong.py          modal partial fitter + Blood/C CLAP plugin generator
+  modal_shim.c.in        C CLAP shim template for ModalGong
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
   package_apps.sh        builds SoundMatch.app and CLAP Harness.app bundles
   build_apps.sh          builds both apps and packages them

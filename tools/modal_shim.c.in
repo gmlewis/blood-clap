@@ -1,0 +1,449 @@
+
+/* SoundMatch generated CLAP plugin: CLAP entry/factory/vtables over exported Blood functions. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <clap/clap.h>
+
+#define MG_N_PARAMS @N_PARAMS@
+#define MG_STATE_BYTES @STATE_BYTES@
+
+extern void mg_init(void *state, double sample_rate);
+extern void mg_set_params(void *state, const double *params);
+extern void mg_note_on(void *state, int32_t key, double velocity);
+extern void mg_note_off(void *state, int32_t key);
+extern void mg_reset(void *state);
+extern void mg_process(void *state, float *out_l, float *out_r, uint32_t frames);
+
+static const char *const mg_param_names[MG_N_PARAMS] = {
+@PARAM_NAMES@
+};
+
+static const double mg_param_defaults[MG_N_PARAMS] = {
+@DEFAULTS@
+};
+
+typedef struct mg_plugin {
+   clap_plugin_t plugin;
+   const clap_host_t *host;
+   double sample_rate;
+   double params[MG_N_PARAMS];
+   _Alignas(16) unsigned char state[MG_STATE_BYTES];
+} mg_plugin_t;
+
+static const char *const mg_features[] = { "instrument", "synthesizer", "stereo", NULL };
+
+static const clap_plugin_descriptor_t mg_desc = {
+   CLAP_VERSION_INIT,
+   "@PLUGIN_ID@",
+   "@DISPLAY@",
+   "SoundMatch",
+   "https://example.invalid/soundmatch",
+   NULL,
+   NULL,
+   "1.0.0",
+   "Modal resonator synthesizer fitted from a recording (gong, bells, metallic percussion).",
+   mg_features,
+};
+
+static double mg_clamp01(double v) {
+   if (!(v > 0.0)) return 0.0;
+   if (v > 1.0) return 1.0;
+   return v;
+}
+
+static void mg_render_segment(mg_plugin_t *p, const clap_process_t *proc, uint32_t offset, uint32_t count) {
+   if (count == 0u || proc->audio_outputs_count == 0u) return;
+   clap_audio_buffer_t *out = &proc->audio_outputs[0];
+   if (!out->data32 || out->channel_count == 0u) return;
+   float *l = out->data32[0];
+   if (!l) return;
+   l += offset;
+   float *r = l;
+   if (out->channel_count > 1u && out->data32[1]) r = out->data32[1] + offset;
+   for (uint32_t ch = 2u; ch < out->channel_count; ch++) {
+      if (out->data32[ch]) memset(out->data32[ch] + offset, 0, (size_t)count * sizeof(float));
+   }
+   mg_set_params(p->state, p->params);
+   mg_process(p->state, l, r, count);
+}
+
+static clap_process_status CLAP_ABI mg_plugin_process(const clap_plugin_t *plugin, const clap_process_t *proc) {
+   if (!plugin || !proc) return CLAP_PROCESS_ERROR;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (!p) return CLAP_PROCESS_ERROR;
+   uint32_t frames = proc->frames_count;
+   uint32_t cursor = 0u;
+   const clap_input_events_t *evs = proc->in_events;
+   uint32_t n = evs ? evs->size(evs) : 0u;
+   for (uint32_t i = 0u; i < n; i++) {
+      const clap_event_header_t *h = evs->get(evs, i);
+      if (!h) continue;
+      if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
+      uint32_t t = h->time <= frames ? h->time : frames;
+      if (t > cursor) {
+         mg_render_segment(p, proc, cursor, t - cursor);
+         cursor = t;
+      }
+      switch (h->type) {
+         case CLAP_EVENT_NOTE_ON: {
+            const clap_event_note_t *e = (const clap_event_note_t *)h;
+            mg_note_on(p->state, (int32_t)e->key, e->velocity);
+            break;
+         }
+         case CLAP_EVENT_NOTE_OFF:
+         case CLAP_EVENT_NOTE_CHOKE: {
+            const clap_event_note_t *e = (const clap_event_note_t *)h;
+            mg_note_off(p->state, (int32_t)e->key);
+            break;
+         }
+         case CLAP_EVENT_PARAM_VALUE: {
+            const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
+            if (e->param_id < MG_N_PARAMS) p->params[e->param_id] = mg_clamp01(e->value);
+            break;
+         }
+         case CLAP_EVENT_MIDI: {
+            const clap_event_midi_t *e = (const clap_event_midi_t *)h;
+            uint8_t status = e->data[0] & 0xF0u;
+            uint8_t key = e->data[1] & 0x7Fu;
+            uint8_t velb = e->data[2] & 0x7Fu;
+            if (status == 0x90u && velb > 0u) {
+               mg_note_on(p->state, (int32_t)key, (double)velb / 127.0);
+            } else if (status == 0x80u || (status == 0x90u && velb == 0u)) {
+               mg_note_off(p->state, (int32_t)key);
+            }
+            break;
+         }
+         default:
+            break;
+      }
+   }
+   if (cursor < frames) mg_render_segment(p, proc, cursor, frames - cursor);
+   return CLAP_PROCESS_CONTINUE;
+}
+
+static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin, const char *id);
+
+static bool CLAP_ABI mg_plugin_init(const clap_plugin_t *plugin) {
+   return plugin != NULL && plugin->plugin_data != NULL;
+}
+
+static void CLAP_ABI mg_plugin_destroy(const clap_plugin_t *plugin) {
+   if (!plugin) return;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (p) free(p);
+}
+
+static bool CLAP_ABI mg_plugin_activate(const clap_plugin_t *plugin, double sample_rate, uint32_t min_frames, uint32_t max_frames) {
+   (void)min_frames;
+   (void)max_frames;
+   if (!plugin || !plugin->plugin_data) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   p->sample_rate = sample_rate > 1000.0 ? sample_rate : 48000.0;
+   mg_init(p->state, p->sample_rate);
+   mg_set_params(p->state, p->params);
+   return true;
+}
+
+static void CLAP_ABI mg_plugin_deactivate(const clap_plugin_t *plugin) {
+   (void)plugin;
+}
+
+static bool CLAP_ABI mg_plugin_start_processing(const clap_plugin_t *plugin) {
+   (void)plugin;
+   return true;
+}
+
+static void CLAP_ABI mg_plugin_stop_processing(const clap_plugin_t *plugin) {
+   (void)plugin;
+}
+
+static void CLAP_ABI mg_plugin_reset(const clap_plugin_t *plugin) {
+   if (!plugin || !plugin->plugin_data) return;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   mg_reset(p->state);
+}
+
+static void CLAP_ABI mg_plugin_on_main_thread(const clap_plugin_t *plugin) {
+   (void)plugin;
+}
+
+/* ---- clap.audio-ports ---- */
+static uint32_t CLAP_ABI mg_audio_ports_count(const clap_plugin_t *plugin, bool is_input) {
+   (void)plugin;
+   return is_input ? 0u : 1u;
+}
+
+static bool CLAP_ABI mg_audio_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_input, clap_audio_port_info_t *info) {
+   (void)plugin;
+   if (is_input || index != 0u || !info) return false;
+   memset(info, 0, sizeof(*info));
+   info->id = 0u;
+   snprintf(info->name, sizeof(info->name), "%s", "Output");
+   info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+   info->channel_count = 2u;
+   info->port_type = CLAP_PORT_STEREO;
+   info->in_place_pair = CLAP_INVALID_ID;
+   return true;
+}
+
+static const clap_plugin_audio_ports_t mg_audio_ports = {
+   mg_audio_ports_count,
+   mg_audio_ports_get,
+};
+
+/* ---- clap.note-ports ---- */
+static uint32_t CLAP_ABI mg_note_ports_count(const clap_plugin_t *plugin, bool is_input) {
+   (void)plugin;
+   return is_input ? 1u : 0u;
+}
+
+static bool CLAP_ABI mg_note_ports_get(const clap_plugin_t *plugin, uint32_t index, bool is_input, clap_note_port_info_t *info) {
+   (void)plugin;
+   if (!is_input || index != 0u || !info) return false;
+   memset(info, 0, sizeof(*info));
+   info->id = 0u;
+   info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+   info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+   snprintf(info->name, sizeof(info->name), "%s", "Notes");
+   return true;
+}
+
+static const clap_plugin_note_ports_t mg_note_ports = {
+   mg_note_ports_count,
+   mg_note_ports_get,
+};
+
+/* ---- clap.params ---- */
+static uint32_t CLAP_ABI mg_params_count(const clap_plugin_t *plugin) {
+   (void)plugin;
+   return MG_N_PARAMS;
+}
+
+static bool CLAP_ABI mg_params_get_info(const clap_plugin_t *plugin, uint32_t index, clap_param_info_t *info) {
+   (void)plugin;
+   if (index >= MG_N_PARAMS || !info) return false;
+   memset(info, 0, sizeof(*info));
+   info->id = index;
+   info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+   info->cookie = NULL;
+   snprintf(info->name, sizeof(info->name), "%s", mg_param_names[index]);
+   snprintf(info->module, sizeof(info->module), "%s", "@DISPLAY@");
+   info->min_value = 0.0;
+   info->max_value = 1.0;
+   info->default_value = mg_param_defaults[index];
+   return true;
+}
+
+static bool CLAP_ABI mg_params_get_value(const clap_plugin_t *plugin, clap_id id, double *out_value) {
+   if (!plugin || !plugin->plugin_data || !out_value || id >= MG_N_PARAMS) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   *out_value = p->params[id];
+   return true;
+}
+
+static bool CLAP_ABI mg_params_value_to_text(const clap_plugin_t *plugin, clap_id id, double value, char *out_buffer, uint32_t out_buffer_capacity) {
+   (void)plugin;
+   if (id >= MG_N_PARAMS || !out_buffer || out_buffer_capacity == 0u) return false;
+   snprintf(out_buffer, out_buffer_capacity, "%.3f", mg_clamp01(value));
+   return true;
+}
+
+static bool CLAP_ABI mg_params_text_to_value(const clap_plugin_t *plugin, clap_id id, const char *text, double *out_value) {
+   (void)plugin;
+   if (id >= MG_N_PARAMS || !text || !out_value) return false;
+   char *end = NULL;
+   double v = strtod(text, &end);
+   if (end == text) return false;
+   *out_value = mg_clamp01(v);
+   return true;
+}
+
+static void CLAP_ABI mg_params_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
+   (void)out;
+   if (!plugin || !plugin->plugin_data || !in) return;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   uint32_t n = in->size(in);
+   for (uint32_t i = 0u; i < n; i++) {
+      const clap_event_header_t *h = in->get(in, i);
+      if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
+      if (h->type == CLAP_EVENT_PARAM_VALUE) {
+         const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
+         if (e->param_id < MG_N_PARAMS) p->params[e->param_id] = mg_clamp01(e->value);
+      }
+   }
+   mg_set_params(p->state, p->params);
+}
+
+static const clap_plugin_params_t mg_params = {
+   mg_params_count,
+   mg_params_get_info,
+   mg_params_get_value,
+   mg_params_value_to_text,
+   mg_params_text_to_value,
+   mg_params_flush,
+};
+
+/* ---- clap.state ---- */
+static bool mg_write_all(const clap_ostream_t *stream, const void *data, size_t size) {
+   const uint8_t *p = (const uint8_t *)data;
+   size_t left = size;
+   while (left > 0u) {
+      int64_t n = stream->write(stream, p, (uint64_t)left);
+      if (n <= 0) return false;
+      p += n;
+      left -= (size_t)n;
+   }
+   return true;
+}
+
+static bool mg_read_all(const clap_istream_t *stream, void *data, size_t size) {
+   uint8_t *p = (uint8_t *)data;
+   size_t left = size;
+   while (left > 0u) {
+      int64_t n = stream->read(stream, p, (uint64_t)left);
+      if (n <= 0) return false;
+      p += n;
+      left -= (size_t)n;
+   }
+   return true;
+}
+
+static bool CLAP_ABI mg_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
+   if (!plugin || !plugin->plugin_data || !stream) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   static const char magic[4] = { 'M', 'G', 'P', '1' };
+   if (!mg_write_all(stream, magic, 4u)) return false;
+   return mg_write_all(stream, p->params, sizeof(p->params));
+}
+
+static bool CLAP_ABI mg_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
+   if (!plugin || !plugin->plugin_data || !stream) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   char magic[4];
+   if (!mg_read_all(stream, magic, 4u)) return false;
+   if (magic[0] == 'M' && magic[1] == 'G' && magic[2] == 'D' && magic[3] == 'F') return true;
+   if (magic[0] != 'M' || magic[1] != 'G' || magic[2] != 'P' || magic[3] != '1') return false;
+   double values[MG_N_PARAMS];
+   if (!mg_read_all(stream, values, sizeof(values))) return false;
+   for (uint32_t i = 0u; i < MG_N_PARAMS; i++) p->params[i] = mg_clamp01(values[i]);
+   mg_set_params(p->state, p->params);
+   if (p->host && p->host->get_extension) {
+      const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
+      if (hp && hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+   }
+   return true;
+}
+
+static const clap_plugin_state_t mg_state = {
+   mg_state_save,
+   mg_state_load,
+};
+
+/* ---- clap.preset-load (Bitwig DAWproject .clap-preset state files) ---- */
+static bool CLAP_ABI mg_preset_from_location(const clap_plugin_t *plugin, uint32_t location_kind, const char *location, const char *load_key) {
+   if (!plugin || !plugin->plugin_data || !location) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   FILE *f = fopen(location, "rb");
+   if (!f) return false;
+   char magic[4];
+   size_t got = fread(magic, 1u, 4u, f);
+   if (got == 4u && magic[0] == 'M' && magic[1] == 'G' && magic[2] == 'P' && magic[3] == '1') {
+      double values[MG_N_PARAMS];
+      if (fread(values, sizeof(double), MG_N_PARAMS, f) == MG_N_PARAMS) {
+         for (uint32_t i = 0u; i < MG_N_PARAMS; i++) p->params[i] = mg_clamp01(values[i]);
+         mg_set_params(p->state, p->params);
+         if (p->host && p->host->get_extension) {
+            const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
+            if (hp && hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+         }
+      }
+   }
+   /* "MGDF" default-state marker or any non-MGP1 file keeps the baked default parameters. */
+   fclose(f);
+   if (p->host && p->host->get_extension) {
+      const clap_host_preset_load_t *hp = (const clap_host_preset_load_t *)p->host->get_extension(p->host, CLAP_EXT_PRESET_LOAD);
+      if (hp && hp->loaded) hp->loaded(p->host, location_kind, location, load_key);
+   }
+   return true;
+}
+
+static const clap_plugin_preset_load_t mg_preset_load = {
+   mg_preset_from_location,
+};
+
+static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin, const char *id) {
+   (void)plugin;
+   if (!id) return NULL;
+   if (strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &mg_audio_ports;
+   if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &mg_note_ports;
+   if (strcmp(id, CLAP_EXT_PARAMS) == 0) return &mg_params;
+   if (strcmp(id, CLAP_EXT_STATE) == 0) return &mg_state;
+   if (strcmp(id, CLAP_EXT_PRESET_LOAD) == 0) return &mg_preset_load;
+   if (strcmp(id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &mg_preset_load;
+   return NULL;
+}
+
+/* ---- factory ---- */
+static uint32_t CLAP_ABI mg_get_plugin_count(const clap_plugin_factory_t *factory) {
+   (void)factory;
+   return 1u;
+}
+
+static const clap_plugin_descriptor_t *CLAP_ABI mg_get_plugin_descriptor(const clap_plugin_factory_t *factory, uint32_t index) {
+   (void)factory;
+   return index == 0u ? &mg_desc : NULL;
+}
+
+static const clap_plugin_t *CLAP_ABI mg_create_plugin(const clap_plugin_factory_t *factory, const clap_host_t *host, const char *plugin_id) {
+   (void)factory;
+   if (!plugin_id || strcmp(plugin_id, mg_desc.id) != 0) return NULL;
+   mg_plugin_t *p = (mg_plugin_t *)calloc(1u, sizeof(mg_plugin_t));
+   if (!p) return NULL;
+   p->host = host;
+   p->sample_rate = 48000.0;
+   memcpy(p->params, mg_param_defaults, sizeof(p->params));
+   p->plugin.desc = &mg_desc;
+   p->plugin.plugin_data = p;
+   p->plugin.init = mg_plugin_init;
+   p->plugin.destroy = mg_plugin_destroy;
+   p->plugin.activate = mg_plugin_activate;
+   p->plugin.deactivate = mg_plugin_deactivate;
+   p->plugin.start_processing = mg_plugin_start_processing;
+   p->plugin.stop_processing = mg_plugin_stop_processing;
+   p->plugin.reset = mg_plugin_reset;
+   p->plugin.process = mg_plugin_process;
+   p->plugin.get_extension = mg_plugin_get_extension;
+   p->plugin.on_main_thread = mg_plugin_on_main_thread;
+   return &p->plugin;
+}
+
+static const clap_plugin_factory_t mg_factory = {
+   mg_get_plugin_count,
+   mg_get_plugin_descriptor,
+   mg_create_plugin,
+};
+
+/* ---- entry ---- */
+static bool CLAP_ABI mg_entry_init(const char *plugin_path) {
+   (void)plugin_path;
+   return true;
+}
+
+static void CLAP_ABI mg_entry_deinit(void) {}
+
+static const void *CLAP_ABI mg_entry_get_factory(const char *factory_id) {
+   if (factory_id && strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID) == 0) return &mg_factory;
+   return NULL;
+}
+
+__attribute__((visibility("default")))
+const clap_plugin_entry_t clap_entry = {
+   CLAP_VERSION_INIT,
+   mg_entry_init,
+   mg_entry_deinit,
+   mg_entry_get_factory,
+};

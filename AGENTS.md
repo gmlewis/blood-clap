@@ -306,6 +306,37 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   `N_PARAMS` (currently 31). Note `tests/clap_host.c` reads the param count dynamically so
   old 24-param plugins (bell/pluck) and new 31-param plugins both pass.
 
+## Modal Gong plugin (tools/modal_gong.py, tools/modal_shim.c.in, tests/modal_host.c)
+
+- **Why**: SoundMatch's 31-param subtractive/FM synth could not perceptually match a real gong
+  hit (CEM plateaued ~50% reward; output sounded like a low drone). A modal bank fitted directly
+  to the recording captures inharmonic partial frequencies/decays and sounds much closer.
+- **Fit** (`tools/modal_gong.py`): assumes `--strike` time (0.56 s for
+  `~/Downloads/top-gun-gong.wav`; the clip is a full mix with the gong hit embedded at 0.56 s).
+  FFT peak-picks over 20–6 kHz in `[strike+0.04, strike+0.48]`, estimates per-mode decay via
+  early/late window amplitude ratios (clamped tau 0.15–3.5 s), fits complex amplitudes at the
+  strike anchor with `np.linalg.lstsq` for mono/L/R, and derives shared complex-oscillator
+  stereo gains (`gIm/gRe` from ref a/b). Writes `ModalGong.source/{plugin.blood,shim.c,
+  package.blood,Info.plist,build.sh,modal_fit.json}` and builds `ModalGong.clap`.
+- **DSP** (`plugin.blood`): 64 modes × 4 voices, complex rotation recurrence
+  `(re,im) *= (cw,sw)` with decay folded into `cw/sw` at note-on, precomputed per-note frequency
+  stretch (`Inharmony`), brightness tilt, decay scale; stereo via `gIm*im+gRe*re`; noise
+  strike/air layers (high-passed difference noise), global SVF LP tone filter + tanh drive +
+  Width; state `@repr(C) @derive(Copy)` arrays `re/im/cw/sw: [f32; 256]`; C state bytes 16384.
+  15 params: Volume, Tune, Inharmony, Brightness, Decay, Attack, Release, Tone, Resonance,
+  Drive, Strike, Strike Decay, Air, Air Decay, Width. Root D2 (73.416 Hz). CPU is tiny (~44 ms
+  to render 10 s offline with 1 voice).
+- **Shim** (`tools/modal_shim.c.in`): adapted from SoundMatch shim; exports `mg_*`, state magic
+  `MGP1` + 15 doubles, `MGDF` default marker, preset-load accepts `MGP1`; note-off passes key
+  (`mg_note_off(state,key)`) for per-voice release. `module` = display name.
+- **Validation**: `cc -std=c11 -O2 -Ivendor/clap/include tests/modal_host.c -ldl -o /tmp/modal_host`
+  then `/tmp/modal_host .../ModalGong.clap/Contents/MacOS/ModalGong` (24 checks: audio,
+  stereo, hold, note-off damping, params, state MGP1, preset-load) + `clap-validator`
+  (35/44, 0 failed). Preview: `~/Documents/SoundMatch/modal-gong-preview.wav` (rendered by
+  clap host at key 38). Installed `ModalGong.clap` locally and on `glenn-macm2pro`.
+- **Tool caveat**: target window is only ~0.44 s; decays are estimated from early/late ratio
+  and extrapolated. A clean isolated hit and multi-window nonlinear fit would improve further.
+
 ## CLAP Harness app (harness/ package)
 
 - **Architecture**: Blood UI (`harness/main.blood`, `pkg/ui`) + a C host engine (`harness/host_engine.c`)
