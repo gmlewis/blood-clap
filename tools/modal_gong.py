@@ -2,18 +2,21 @@
 """Build a modal-resonator CLAP instrument fitted from a recorded hit (gong/bell/plate).
 
 Usage:
-    python3 tools/modal_gong.py TARGET.wav [--out DIR] [--name ModalGong]
-        [--display "Modal Gong"] [--id com.soundmatch.modal-gong]
+    python3 tools/modal_gong.py [TARGET.wav] [--fit-json FILE] [--out DIR]
+        [--name ModalGong] [--display "Modal Gong"] [--id com.soundmatch.modal-gong]
         [--strike SECONDS] [--modes 64] [--no-gui] [--no-build]
 
-The script extracts exponentially decaying inharmonic partials (frequency, initial
-amplitude/phase, decay time, stereo coefficients) from a short window after the strike,
-writes a self-contained Blood DSP package + C CLAP shim (`tools/modal_shim.c.in`),
-builds the platform `.clap` (macOS bundle with Cocoa GUI; Linux shared object headless —
-use --no-gui on macOS too), and prints the result path.
+With TARGET.wav the script extracts exponentially decaying inharmonic partials
+(frequency, initial amplitude/phase, decay time, stereo coefficients) from a short
+window after the strike (requires numpy). Without TARGET.wav it rebuilds the shipped
+gong from `assets/modal_gong_fit.json` (or --fit-json FILE), needing no recording and no
+numpy. It writes a self-contained Blood DSP package + C CLAP shim
+(`tools/modal_shim.c.in`), builds the platform `.clap` (macOS bundle with Cocoa GUI;
+Linux shared object headless — use --no-gui on macOS too), and prints the result path.
 """
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -21,8 +24,6 @@ import sys
 import wave
 
 import modal_linux_gui
-
-import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -37,6 +38,17 @@ PARAM_DEFAULTS = [
 ]
 MODAL_GAIN = 1.2
 STATE_BYTES = 16384
+# Pitch transposition of the fitted gong modes. The strongest modes within
+# ANCHOR_RADIUS (frequency ratio) of each other form a partial group anchored by the
+# strongest mode. Anchors transpose 1:1 with pitch, preserving the gong's partial
+# ratios; the neighbouring "satellite" modes that produce the slow beating/shimmer have
+# their beat rate scaled by pitch^BEAT_EXP instead of pitch^1, so upper octaves sound
+# like a smaller gong rather than a sped-up warble. At the fitted root note D2 (key 38)
+# the mapping is exact and bit-identical to plain transpose.
+BEAT_EXP = 0.25
+ANCHOR_RADIUS = 1.15
+ROOT_KEY = 38
+DEFAULT_FIT_JSON = os.path.join(REPO, "assets", "modal_gong_fit.json")
 
 
 def fmt_f32(v):
@@ -65,7 +77,53 @@ def array_text(vals, per_line=8):
     return "\n".join(lines)
 
 
+def load_fit_json(path):
+    with open(path) as f:
+        data = json.load(f)
+    n = len(data.get("oct", []))
+    for key in ("oct", "tau", "a", "b", "gimL", "greL", "gimR", "greR"):
+        if len(data.get(key, [])) != n or n == 0:
+            raise SystemExit(f"invalid modal fit JSON: {path}")
+    data.setdefault("root_hz", 73.416)
+    data.setdefault("sr", 48000)
+    data.setdefault("strike_t", 0.56)
+    data.setdefault("snr_db", 0.0)
+    if "freq" not in data:
+        data["freq"] = [data["root_hz"] * (2.0 ** o) for o in data["oct"]]
+    return data
+
+
+def build_anchor_tables(data, radius=ANCHOR_RADIUS):
+    """Group close partials around their strongest mode (anchor) for beat decoupling."""
+    octs = data["oct"]
+    amps = [math.hypot(a, b) for a, b in zip(data["a"], data["b"])]
+    root = data["root_hz"]
+    freq = [root * (2.0 ** o) for o in octs]
+    order = sorted(range(len(octs)), key=lambda k: (-amps[k], k))
+    anchor_of = [-1] * len(octs)
+    anchors = []
+    for k in order:
+        best = -1
+        best_d = 1.0e9
+        for ai in anchors:
+            ratio = freq[k] / freq[ai]
+            if 1.0 / radius <= ratio <= radius:
+                d = abs(math.log(ratio))
+                if d < best_d:
+                    best_d = d
+                    best = ai
+        if best >= 0:
+            anchor_of[k] = best
+        else:
+            anchors.append(k)
+            anchor_of[k] = k
+    anchor_oct = [octs[anchor_of[k]] for k in range(len(octs))]
+    spread_oct = [octs[k] - anchor_oct[k] for k in range(len(octs))]
+    return anchor_oct, spread_oct
+
+
 def load_wav(path):
+    import numpy as np
     w = wave.open(path, "rb")
     sr = w.getframerate()
     n = w.getnframes()
@@ -91,6 +149,7 @@ def load_wav(path):
 
 
 def fit_modes(target_path, strike_t, n_modes):
+    import numpy as np
     sr, left, right = load_wav(target_path)
     mono = (left + right) * 0.5
     t0 = float(strike_t)
@@ -212,6 +271,9 @@ pub const N_MODES: u64 = __NMODES__u64
 pub const N_VOICES: u64 = 4u64
 pub const N_PARAMS: u64 = 15u64
 pub const MODAL_GAIN: f32 = __MODAL_GAIN__
+pub const ROOT_KEY: i32 = 38i32
+// Satellite-mode beat rate scales as pitch^BEAT_EXP (1.0 = old behavior).
+pub const BEAT_EXP: f32 = __BEAT_EXP__
 
 pub const P_VOLUME: u64 = 0u64
 pub const P_TUNE: u64 = 1u64
@@ -239,6 +301,12 @@ const INV_TAU_F32: f32 = 0.15915494
 
 const MODE_OCT: [f32; __NMODES__] = [
 __MODE_OCT__
+]
+const MODE_ANCHOR_OCT: [f32; __NMODES__] = [
+__MODE_ANCHOR_OCT__
+]
+const MODE_SPREAD_OCT: [f32; __NMODES__] = [
+__MODE_SPREAD_OCT__
 ]
 const MODE_TAU: [f32; __NMODES__] = [
 __MODE_TAU__
@@ -501,9 +569,21 @@ pub fn note_on(mut st: GongState, key: i32, velocity: f32) {
     st.prev_noise[v] = 0.0
     st.noise[v] = 0x9E3779B97F4A7C15u64 ^ (key.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
     let hz0 = midi_hz(key) * patch.tune_ratio
+    // Above the root note, pull each satellite mode's detuning from its anchor closer
+    // in proportion to pitch^(BEAT_EXP - 1) in log-ratio, so its beat rate in Hz grows
+    // only as pitch^BEAT_EXP. At or below D2 spread_scale is 1 (exact fitted spectrum).
+    let spread_scale = if key > ROOT_KEY {
+        fast_exp2((key - ROOT_KEY).to_f32() * (0.083333336 * (BEAT_EXP - 1.0)))
+    } else {
+        1.0
+    }
     let base = v * N_MODES
     for k in 0..N_MODES {
-        let oct = MODE_OCT[k]
+        let oct = if spread_scale == 1.0 {
+            MODE_OCT[k]
+        } else {
+            MODE_ANCHOR_OCT[k] + MODE_SPREAD_OCT[k] * spread_scale
+        }
         let f = hz0 * fast_exp2(oct * patch.stretch)
         let idx = base + k
         if f <= 10.0 || f >= sr * 0.45 {
@@ -766,7 +846,10 @@ printf 'Built %s\\n' 'dist/__NAME__.clap'
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("target")
+    ap.add_argument("target", nargs="?",
+                    help="source recording WAV (omit to rebuild from --fit-json / the repo fit)")
+    ap.add_argument("--fit-json", default=None,
+                    help=f"fitted modal table JSON (default: {DEFAULT_FIT_JSON})")
     ap.add_argument("--out", default=os.path.expanduser("~/Documents/SoundMatch"))
     ap.add_argument("--name", default="ModalGong")
     ap.add_argument("--display", default="Modal Gong")
@@ -774,14 +857,32 @@ def main():
     ap.add_argument("--strike", type=float, default=0.56,
                     help="seconds from clip start where the strike/hit begins")
     ap.add_argument("--modes", type=int, default=64)
+    ap.add_argument("--beat-exp", type=float, default=BEAT_EXP,
+                    help="pitch exponent for satellite-mode beat rate (1=old, 0=constant)")
+    ap.add_argument("--anchor-radius", type=float, default=ANCHOR_RADIUS,
+                    help="frequency ratio within which modes group around an anchor")
+    ap.add_argument("--save-fit", default=None,
+                    help="after fitting a TARGET.wav, also write the fit JSON to this path")
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--no-gui", action="store_true")
     args = ap.parse_args()
     on_linux = sys.platform.startswith("linux")
 
-    data = fit_modes(args.target, args.strike, args.modes)
+    if args.target is not None and args.fit_json:
+        ap.error("give either TARGET.wav or --fit-json, not both")
+    if args.target is None:
+        fit_path = args.fit_json or DEFAULT_FIT_JSON
+        data = load_fit_json(fit_path)
+        print(f"loaded modal fit from {fit_path} ({len(data['oct'])} modes)")
+    else:
+        data = fit_modes(args.target, args.strike, args.modes)
+        if args.save_fit:
+            with open(args.save_fit, "w") as f:
+                json.dump(data, f, indent=1)
+            print(f"saved fit JSON: {args.save_fit}")
     n_modes = len(data["freq"])
     total = n_modes * 4
+    anchor_oct, spread_oct = build_anchor_tables(data, args.anchor_radius)
 
     def sub(text, **kw):
         for k, v in kw.items():
@@ -792,12 +893,15 @@ def main():
         "__NMODES__": n_modes,
         "__TOTALMODES__": total,
         "__MODAL_GAIN__": fmt_f32(MODAL_GAIN),
+        "__BEAT_EXP__": fmt_f32(args.beat_exp),
         "__PARAM_NAMES__": "\n".join(
             "    " + ", ".join(f'"{s}"' for s in PARAM_NAMES[i:i + 5]) +
             ("," if i + 5 < len(PARAM_NAMES) else "")
             for i in range(0, len(PARAM_NAMES), 5)
         ),
         "__MODE_OCT__": array_text(data["oct"]),
+        "__MODE_ANCHOR_OCT__": array_text(anchor_oct),
+        "__MODE_SPREAD_OCT__": array_text(spread_oct),
         "__MODE_TAU__": array_text(data["tau"]),
         "__MODE_A__": array_text(data["a"]),
         "__MODE_B__": array_text(data["b"]),
@@ -876,7 +980,10 @@ def main():
     # Save the fitted modal analysis next to the source for reference/reuse.
     data["sr"] = int(data["sr"])
     open(os.path.join(proj, "modal_fit.json"), "w").write(json.dumps(data, indent=1))
-    print(f"fitted {n_modes} modes from {args.target} (strike {args.strike}s, SNR {data['snr_db']:.2f} dB)")
+    if args.target is not None:
+        print(f"fitted {n_modes} modes from {args.target} (strike {args.strike}s, SNR {data.get('snr_db', 0.0):.2f} dB)")
+    else:
+        print(f"modal gong: {n_modes} modes (beat exponent {args.beat_exp}, anchor radius {args.anchor_radius})")
     print(f"project: {proj}")
     if not args.no_build:
         r = subprocess.run(["/bin/sh", "build.sh"], cwd=proj, text=True,

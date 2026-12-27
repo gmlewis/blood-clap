@@ -65,9 +65,13 @@ blood build scoretodaw.main -o scoretodaw_app
 ## Quick start (CLAP plugins, macOS and Linux)
 
 ```sh
-# Build the modal plugins into ~/Documents/SoundMatch:
+# Build ALL THREE modal plugins into ~/Documents/SoundMatch:
+tools/build_modal_plugins.sh
+# ...or build them individually (Modal Gong uses the checked-in fit table):
 python3 tools/modal_chimes.py   --out ~/Documents/SoundMatch
 python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
+python3 tools/modal_gong.py     --out ~/Documents/SoundMatch
+# re-fit Modal Gong from a new recording instead (needs numpy):
 python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # optional: headless build
 python3 tools/modal_handbell.py --out /tmp/out --no-gui
@@ -201,12 +205,21 @@ even under Finder's minimal `PATH`.
 
 ## Modal Gong (modal-resonator CLAP synth)
 
-A dedicated modal synthesizer fitted from a short recording of a struck gong. Pass a gong WAV
-and the strike time (`--strike`, seconds from the start of the clip):
+A dedicated modal synthesizer fitted from a short recording of a struck gong. The fitted
+64-mode table for the shipped gong is checked in as `assets/modal_gong_fit.json`, so anyone
+can rebuild the plugin from the repo with no recording and no `numpy`:
+
+```sh
+python3 tools/modal_gong.py --out ~/Documents/SoundMatch
+```
+
+To re-fit from a recording instead, pass a gong WAV and the strike time (`--strike`, seconds
+from the start of the clip); `--save-fit` can write the resulting table into the repo:
 
 ```sh
 python3 tools/modal_gong.py path/to/gong-hit.wav \
-  --out ~/Documents/SoundMatch --strike 0.56 --modes 64
+  --out ~/Documents/SoundMatch --strike 0.56 --modes 64 \
+  --save-fit assets/modal_gong_fit.json
 ```
 
 It extracts the 64 strongest exponentially-decaying inharmonic partials (frequency, phase,
@@ -222,7 +235,11 @@ measured modes and adds:
   rather than raw white hiss. Tone defaults to an 8 kHz-ish low-pass.
 - 4-voice polyphony with quietest-voice stealing, stereo modal output, and a state format
   (`MGP1` + 15 f64) compatible with CLAP state and `.clap-preset` loading.
-- Root key D2 (~73.4 Hz) plays the fitted frequencies; all notes transpose the modal bank.
+- Root key D2 (~73.4 Hz) plays the exact fitted frequencies; all notes transpose the modal
+  bank. Close partials within 15% form a group anchored by the strongest mode: anchors
+  transpose 1:1 (preserving the gong's partial ratios), while satellite modes' detuning
+  scales more slowly with pitch (`pitch^0.25`), so upper octaves sound like a smaller gong
+  instead of a sped-up tremolo. D2 and lower notes keep the original exact mapping.
 
 The generator writes `~/Documents/SoundMatch/ModalGong.source` and builds
 `.../dist/ModalGong.clap` (install with `tools/install_plugin.sh <bundle>`). Validate with:
@@ -363,7 +380,8 @@ host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-o
   `~/.blood/bin/blood`, or on `PATH`; set `BLOOD` to override. The generated modal `build.sh`
   honours `BLOOD` at generation time and `SOUNDMATCH_CLAP_INCLUDE` for the CLAP include
   directory.
-- Linux extras: Python 3 (and `numpy` for `modal_gong.py`); `libasound2-dev` for the CLAP
+- Linux extras: Python 3 (`numpy` is only needed to re-fit `modal_gong.py` from a WAV;
+  rebuilding from `assets/modal_gong_fit.json` needs no numpy); `libasound2-dev` for the CLAP
   Harness host engine; `ffmpeg` for SoundMatch non-WAV decoding and `pw-play`/`ffplay`/`aplay`
   for SoundMatch preview playback; `zip`, `curl`, and optional `xmllint` for ScoreToDAW.
 - **Linux modal GUI extras**: wgpu-native v29 headers/libs (`webgpu/webgpu.h`,
@@ -374,7 +392,8 @@ host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-o
   Clang 18 works via the checked-in `shaders_wgsl_fallback.inc` byte-array fallback for C23
   `#embed`. If the helper build fails, the Linux generators fall back to a headless plugin.
 - Python 3 for the modal generator scripts (`modal_chimes.py` and `modal_handbell.py` use only
-  the standard library; `modal_gong.py` needs `numpy`). Re-running `tools/make_icons.py` or the
+  the standard library; `modal_gong.py` uses only the standard library when rebuilding from a
+  fit JSON and needs `numpy` only when fitting a WAV). Re-running `tools/make_icons.py` or the
   `tools/make_*_hero.py` ray tracers additionally needs Pillow (+ `numpy`); the generated `.icns`
   and `assets/*_hero.jpg` files are already checked in.
 - Optional: Rust/Cargo + `clap-validator` for validator tests (`cargo install --git
@@ -418,14 +437,19 @@ cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o \
 Quick builds from the repo root (macOS or Linux with `blood` and a C compiler):
 
 ```sh
+# one command for all three (Modal Gong, Orchestral Chimes, Handbell Choir):
+tools/build_modal_plugins.sh                 # -> ~/Documents/SoundMatch
+tools/build_modal_plugins.sh --no-gui /tmp/out
+
+# or individually (no recording needed; Modal Gong reads assets/modal_gong_fit.json):
 python3 tools/modal_chimes.py   --out ~/Documents/SoundMatch
 python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
-python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
+python3 tools/modal_gong.py     --out ~/Documents/SoundMatch
 
 # headless (no Cocoa GUI) on macOS too:
 python3 tools/modal_chimes.py   --out /tmp/out --no-gui
 python3 tools/modal_handbell.py --out /tmp/out --no-gui
-python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out /tmp/out --no-gui
+python3 tools/modal_gong.py     --out /tmp/out --no-gui
 ```
 
 On Linux with wgpu-native configured, the generators build the Blood `pkg/ui` helper
@@ -606,6 +630,7 @@ Third-party components and provenance:
 - `pkg/` contains vendored Blood packages copied from
   [anomalyco/blood](https://github.com/anomalyco/blood), MIT License — see `pkg/LICENSE.blood`.
 - `testdata/bell.wav` and `testdata/pluck.wav` are small audio fixtures used by tests.
-- No third-party audio recordings are included. The Modal Gong and Handbell Choir generators
-  embed fitted parameter tables, and the hero/mascot artwork (`assets/*_hero.*`,
-  `assets/blood-clap-mascot.png`) is rendered by scripts in `tools/`.
+- No third-party audio recordings are included. The Modal Gong fitted mode table is checked
+  in at `assets/modal_gong_fit.json`; the Handbell Choir generator embeds its fitted parameter
+  table. Hero/mascot artwork (`assets/*_hero.*`, `assets/blood-clap-mascot.png`) is rendered
+  by scripts in `tools/`.

@@ -18,8 +18,10 @@ blood build clap_harness.main -o clap_harness
 blood build scoretodaw.main -o scoretodaw_app
 tools/build_apps.sh
 
+tools/build_modal_plugins.sh   # all three modal plugins -> ~/Documents/SoundMatch
 python3 tools/modal_chimes.py   --out ~/Documents/SoundMatch
 python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
+python3 tools/modal_gong.py     --out ~/Documents/SoundMatch   # uses assets/modal_gong_fit.json
 python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # add --no-gui for headless builds or --no-build to only generate the project
 
@@ -335,13 +337,18 @@ C shim template `tools/modal_shim.c.in`; Cocoa GUI `tools/modal_gui.m/.h` (gong)
 
 ### Modal Gong (`tools/modal_gong.py`, `tools/modal_gui.m/.h`)
 
-- **Fit**: `modal_gong.py TARGET.wav --strike SECONDS --modes N` FFT peak-picks over 20–6 kHz
-  in `[strike+0.04, strike+0.48]`, estimates per-mode decay from early/late window amplitude
-  ratios (tau clamp 0.15–3.5 s), fits complex amplitudes at strike anchor with
-  `np.linalg.lstsq` for mono/L/R, derives shared complex-oscillator stereo gains from ref
-  a/b. Writes `ModalGong.source/{plugin.blood,shim.c,package.blood,Info.plist,build.sh,
-  modal_fit.json}`. Requires numpy. Short target window (~0.44 s) limits decay accuracy; an
-  isolated hit and multi-window nonlinear fit improve fits.
+- **Fit**: `modal_gong.py TARGET.wav --strike SECONDS --modes N [--save-fit FILE]` FFT
+  peak-picks over 20–6 kHz in `[strike+0.04, strike+0.48]`, estimates per-mode decay from
+  early/late window amplitude ratios (tau clamp 0.15–3.5 s), fits complex amplitudes at strike
+  anchor with `np.linalg.lstsq` for mono/L/R, derives shared complex-oscillator stereo gains
+  from ref a/b. Writes `ModalGong.source/{plugin.blood,shim.c,package.blood,Info.plist,build.sh,
+  modal_fit.json}`. Requires numpy only when fitting a WAV. The shipped gong's original fitted
+  mode table is checked in at `assets/modal_gong_fit.json` (64 modes, `sr=48000`,
+  `strike_t=0.56`, `root_hz=73.416`, `snr_db=8.14`; JSON fields `freq/oct/tau/a/b/gimL/greL/
+  gimR/greR`). Running `modal_gong.py` with no TARGET (or `--fit-json FILE`)
+  rebuilds from that table with stdlib only, so all three modal plugins can be rebuilt from the
+  repo (`tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]`). Short target window (~0.44 s)
+  limits decay accuracy; an isolated hit and multi-window nonlinear fit improve fits.
 - **DSP**: 64 modes × 4 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
   `cw/sw` at note-on; per-note frequency stretch (`Inharmony`), brightness tilt, decay scale;
   stereo `gIm*im + gRe*re`; strike/air noise layers (one-pole low-passed ~2.2 kHz at 48 kHz);
@@ -350,6 +357,14 @@ C shim template `tools/modal_shim.c.in`; Cocoa GUI `tools/modal_gui.m/.h` (gong)
   Attack, Release, Tone, Resonance, Drive, Strike, Strike Decay, Air, Air Decay, Width.
   Root D2 (73.416 Hz). Defaults Strike=0, Air=0; default Tone .80 (~6.9 kHz LP). CPU
   ~44 ms per 10 s offline at 1 voice.
+- **Beat decoupling across pitch**: generator computes `MODE_ANCHOR_OCT` / `MODE_SPREAD_OCT`
+  by grouping modes within `ANCHOR_RADIUS=1.15` around the strongest mode (anchor). Anchors
+  transpose 1:1 (partial ratios preserved); satellite modes scale their log-ratio spread from
+  anchor by `pitch^(BEAT_EXP-1)` (`BEAT_EXP=0.25`), so beat/shimmer rates in Hz grow as
+  `pitch^0.25` instead of 1:1. At/below key D2 (38) spread_scale=1 -> exact old `MODE_OCT`
+  path (bit-identical D2). CLI `--beat-exp` / `--anchor-radius` override for experiments.
+  Verified D2 output bit-exact vs original installed plugin; D3–D6 envelope mod peaks
+  5.5/6.8/8.2/9.8 Hz vs old 9.2/18.5/36.8/26.2 Hz.
 - **GUI**: 15 knobs in 3×5 grid, TEST · STRIKE D2 (key 38), clicking gong strikes; hero
   `tools/make_gong_hero.py` → `assets/modal_gong_hero.png/.jpg`; Linux helper uses same
   medallion/hero and parameter formatters.
@@ -504,6 +519,8 @@ C shim template `tools/modal_shim.c.in`; Cocoa GUI `tools/modal_gui.m/.h` (gong)
   captions, embers. Uses numpy + Pillow and optional Avenir Next font.
 - `tools/make_*_hero.py` render `assets/*_hero.png/.jpg` (2x ray tracers); `assets/
   *_hero.rgba` are 1040×660 raw RGBA versions for the Linux Blood GUI.
+  `assets/modal_gong_fit.json` is the shipped Modal Gong fitted 64-mode table used by
+  `tools/modal_gong.py` for recording-free rebuilds.
 
 ## ScoreToDAW (`scoretodaw/`)
 

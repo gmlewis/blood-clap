@@ -1,0 +1,42 @@
+#!/bin/sh
+# Rebuild all three modal CLAP plugins (ModalGong, OrchestralChimes, HandbellChoir) from
+# the sources in this repo. No external recordings are required: ModalGong uses the
+# fitted modal table in assets/modal_gong_fit.json, Chimes and Handbell are procedural.
+#
+# Usage: tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]
+#   OUT_DIR defaults to ~/Documents/SoundMatch
+#   --no-gui builds headless plugins on macOS too (Linux auto-detects the GUI helper)
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+cd "$here"
+
+NO_GUI=""
+OUT="${HOME}/Documents/SoundMatch"
+for arg in "$@"; do
+  case "$arg" in
+    --no-gui) NO_GUI="--no-gui" ;;
+    -h|--help)
+      echo "usage: tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]"
+      exit 0
+      ;;
+    -*) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) OUT="$arg" ;;
+  esac
+done
+
+# shellcheck disable=SC2086
+python3 tools/modal_gong.py --fit-json assets/modal_gong_fit.json --out "$OUT" $NO_GUI
+# shellcheck disable=SC2086
+python3 tools/modal_chimes.py --out "$OUT" $NO_GUI
+# shellcheck disable=SC2086
+python3 tools/modal_handbell.py --out "$OUT" $NO_GUI
+
+for name in ModalGong OrchestralChimes HandbellChoir; do
+  bundle="$OUT/$name.source/dist/$name.clap"
+  if [ -d "$bundle" ] || [ -f "$bundle" ]; then
+    printf 'Built %s\n' "$bundle"
+  else
+    echo "missing build output: $bundle" >&2
+    exit 1
+  fi
+done
