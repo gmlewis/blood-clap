@@ -410,6 +410,58 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   `chimes-c4.wav`, `chimes-preview.wav` in `~/Documents/SoundMatch`. UI verified in CLAP Harness
   floating window; embedded path uses same `MGView` as ModalGong.
 
+## Handbell Choir plugin (tools/modal_handbell.py, tools/handbell_gui.m)
+
+- **Sound**: mellow, in-tune handbell modal synth (after harsh/out-of-tune dense-inharmonic
+  version): 14 tuned brass partials in pure just ratios — hum 0.5, prime 1, tierce 1.2 (6/5),
+  quint 1.5 (3/2), nominal 2, tuned uppers 2.5, 3, 4, 5, 6, 8, 10, 12, 16 — each with a very
+  slight split doublet = 28 modes × 8 voices. Base amps [0.40,0.86,0.48,0.32,0.58,0.45,0.36,
+  0.28,0.22,0.18,0.14,0.105,0.08,0.045], taus [5.5,4.5,3.6,2.9,2.3,1.3,1.0,0.75,0.56,0.42,
+  0.30,0.21,0.15,0.10], partner a×0.20 (main a×0.74), partner tau×0.88, split 0.00030+0.00004n,
+  shimmer_scale .35+1.30p, partner_weight .15+.50p; MODAL_GAIN .30. Rubber-clapper strike: only
+  low-passed noise (`prev_noise` one-pole mallet LP → `prev_noise_slow` one-pole α .45, mixed
+  lp2*1.35, strike tau .020 s; no high-pass click); defaults Volume .5, Tune .5, Bright .5,
+  Decay .5, Release .72, Attack .40 (~2.3 ms), Strike .32, Mallet Tone .50, Shimmer .25,
+  Tone .88 (~10.1 kHz), Drive .05, Width .5, Swing Rate .5, Swing Depth .5, Tone Sweep .45,
+  Doppler .35, Phase .35, Room .38. C4 attack bands [70,25,4,0.4]% across 80–400/400–1k/
+  1–2.5k/2.5–5k Hz, centroid ~395 Hz; peaks sit within ~1.5 cents of just ratios.
+- **Gyratory swing DSP**: per-voice `swing_ph` phase starts 0 on note-on; Swing Rate =
+  map_log(.15..2.5Hz) (default .5→0.61Hz); swing phase gives sw_s/sw_c; projection
+  `proj=.5+.5*cos`; `dir_gain=1-swing_depth*(1-proj)` tremolo; per-mode gain
+  `1 - (1-proj)*hi_mod*MODE_BEAM[k]` where hi_mod=swing_depth*(.25+1.1*ToneSweep); stereo
+  swirl pan `pan_sw=swing_depth*.32*sin*min(width,1)` (L* (1+pan), R*(1-pan)); Doppler
+  `dop=1+dop_amt*sin` with dop_amt=Doppler*swing_depth*.012 (default ±.0023 = ±4 cents), applied
+  by recomputing mode rotation `cw/sw` every 16 samples (`w[k]*dop`); phase/chorus modulation
+  adds `pm = pm_amt*MODE_BEAM[k]*cos(swing_ph+MODE_PMOFF[k])*swing_inc` to the rotation
+  increment (pm_amt=Phase*swing_depth*.35 cycles). Room: stereo cross-feedback delayed
+  lines (4096-sample buffers each, base delays 23ms/31ms clamped, delay lengths modulated
+  ±1.1ms*swing_depth by global room_ph; one-pole damping .32; room_mix=Room*.70, fb=.36+.16*Room)
+  inserted after global SVF tone filter before drive.
+- **Params (18)**: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
+  Shimmer, Tone, Drive, Width, Swing Rate, Swing Depth, Tone Sweep, Doppler, Phase, Room.
+  State bytes 65536 (room buffers). Shim `-DMG_NO_GUI` supported for testing; default build
+  compiles `gui.m`.
+- **UI** (`tools/handbell_gui.m`, hero `tools/make_handbell_hero.py` → `assets/handbell_hero.
+  png/.jpg`): 3×6 compact knob grid (18 knobs, radius 23, row spacing 72, top 92); value
+  formatters incl. Doppler ±cents (depends on Swing Depth), Phase ±degrees, Swing Rate Hz, Room
+  %. Title "HANDBELL CHOIR" / "GYRATORY SWING SYNTHESIZER". Test button + clicking bell strike
+  C4; pulse draws two tilted elliptical golden swirl rings around bell. Hero raytracer: bronze
+  bell profile R(y)=analytic (flared lip, waist, shoulder, crown) via vectorized SDF sphere
+  trace; mouth is genuinely hollow: rays entering the mouth skip the outer shell, a rim
+  annulus renders lip wall thickness `WALL=.044`, and a separate inner-shell march (step .03
+  local along ray to interior profile `R_i(y) = (R_o(y)-WALL)*top_cap`, cap closes cavity
+  smoothly at y≈.972) shades the curved bronze interior with depth AO. Clapper is a thick
+  small (~1 inch) matte-black rubber disk (`M_RUBBER`, sharp-edged rounded-cylinder SDF
+  r=.105, half-height .030, rounding .0015, centered local y=.155, plane perpendicular to
+  handle/local Y, base albedo .0035, rough .78–.86) with a thin metal stem up to inner crown.
+  Large turned handle: bronze crown boss + neck + bead torus rings + top ferrule + cap ring +
+  pommel, and a big leather-wrapped barrel grip (capsule+ellipsoid SDF union, radius ~.096–.132
+  local, y≈1.11–1.68) with spiral wrap seam/grain and dark leather albedo. Foreground `toned`
+  is stored linear (not gamma-encoded) before the global tone-map+gamma pass — earlier code
+  double-gamma'd foreground and made dark materials pale. Golden PIL swirl arcs, warm front env
+  panel; renders 2x in ~5s (~2.1M px ROI). Installed local+remote; previews `handbell-c4.wav`,
+  `handbell-preview.wav`; modal_host ALL PASS, clap-validator 35/44.
+
 ## CLAP Harness app (harness/ package)
 
 - **Architecture**: Blood UI (`harness/main.blood`, `pkg/ui`) + a C host engine (`harness/host_engine.c`)

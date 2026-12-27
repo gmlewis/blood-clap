@@ -203,6 +203,41 @@ python3 tools/modal_chimes.py --out ~/Documents/SoundMatch
   `~/Documents/SoundMatch/chimes-preview.wav` (arpeggio) and `chimes-c4.wav` (single C4).
   Validate with `tests/modal_host.c` + `clap-validator` (35/44, 0 failed).
 
+## Handbell Choir (gyratory handbell modal synth)
+
+A tuned cast-handbell modal synthesizer with simulated circular handbell swinging (gyratory
+ringing):
+
+```sh
+python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
+```
+
+- **Bell model**: 14 tuned brass-bell partials in pure just ratios — hum 0.5×, prime 1×,
+  tierce 1.2×, quint 1.5×, nominal 2×, then gentle tuned upper partials 2.5/3/4/5/6/8/10/12/16×
+  — each with a very slight split doublet (shimmer) and per-mode beam/directivity weights.
+  8-voice polyphony, velocity-sensitive brightness, pitch-dependent decay, and a soft rubber
+  clapper strike (low-passed "thock" noise, no bright metal click). The ring is consonant and
+  mellow with a warm minor-chord bell core and slow shimmer/beating.
+- **Gyratory swing** (simulates circular motion away/up/back): directional-projection tremolo
+  (`Swing Depth`), timbral brightness sweep as high partials beam differently (`Tone Sweep`),
+  per-partial phase-shift/chorus modulation (`Phase`), stereo swirl panning, a very subtle
+  radial-velocity Doppler pitch modulation (~±4 cents default, `Doppler`), and a stereo
+  modulated cross-feedback room delay whose echoes shift with the swing (`Room`).
+- **18 macro parameters**: Volume, Tune, Brightness, Decay, Release, Attack, Strike,
+  Mallet Tone, Shimmer, Tone, Drive, Width, Swing Rate, Swing Depth, Tone Sweep, Doppler,
+  Phase, Room.
+- **GUI** (`clap.gui`, Cocoa): 1040×660 Retina window with a ray-traced shiny bronze handbell
+  swinging inside golden motion-swirl arcs (`tools/make_handbell_hero.py` →
+  `assets/handbell_hero.png/.jpg`). The render shows a genuine hollow underside (inner bronze
+  shell, rim wall) with a small (~1 inch) matte-black rubber clapper disk with sharp edges, mounted perpendicular to
+  the handle so its rim edge strikes the bell wall, plus a large turned handle with bronze collars, a
+  leather-wrapped grip, and pommel. 18 custom draggable knobs (double-click resets), and
+  **TEST · STRIKE C4** (clicking the bell also strikes it). Works embedded in Bitwig Studio and
+  as a floating window via **Plugin UI** in CLAP Harness.
+- Installed as `HandbellChoir.clap` locally and on `glenn-macm2pro`; previews:
+  `~/Documents/SoundMatch/handbell-c4.wav` and `handbell-preview.wav`. Validate with
+  `tests/modal_host.c` + `clap-validator` (35/44, 0 failed).
+
 ## Try plugins in Bitwig Studio
 
 Copy a built bundle to `~/Library/Audio/Plug-Ins/CLAP` (or to the Mac running Bitwig):
@@ -338,6 +373,9 @@ tools/
   modal_chimes.py        tubular-bell chimes Blood/C/ObjC CLAP plugin generator
   chimes_gui.m           Orchestral Chimes Cocoa GUI (hero, 14 knobs, tube-click, Test)
   make_chimes_hero.py    ray-traced chimes stand + judge's gavel hero renderer
+  modal_handbell.py      handbell modal + gyratory swing CLAP plugin generator
+  handbell_gui.m         Handbell Choir Cocoa GUI (hero, 18 knobs, Test)
+  make_handbell_hero.py  ray-traced handbell + swirl arcs hero renderer
   modal_shim.c.in        C CLAP shim template (GUI or -DMG_NO_GUI)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
@@ -349,6 +387,7 @@ tools/
 assets/icons/            SoundMatch.icns, CLAPHarness.icns, ScoreToDAW.icns (+ PNG previews)
 assets/modal_gong_hero.*  ray-traced 2x gong hero image embedded in ModalGong GUI
 assets/chimes_hero.*      ray-traced 2x chimes stand + gavel hero embedded in Chimes GUI
+assets/handbell_hero.*    ray-traced 2x handbell + swirl arcs hero embedded in Handbell GUI
 vendor/clap/             official CLAP 1.2.2 headers (MIT)
 pkg/                     vendored Blood UI packages (from the blood checkout)
 testdata/                pluck.wav, bell.wav fixtures
