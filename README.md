@@ -1,8 +1,28 @@
-# SoundMatch + CLAP Harness
+# blood-clap
 
-Three native **macOS** desktop apps written in [Blood](https://github.com/anomalyco/blood),
-plus a family of source-generated CLAP 1.2.2 synthesizer plugins (Modal Gong, Orchestral
-Chimes, Handbell Choir) built from Blood DSP, a small C CLAP shim, and an optional Cocoa GUI:
+![blood clap mascot](assets/blood-clap-mascot.png)
+
+[github.com/gmlewis/blood-clap](https://github.com/gmlewis/blood-clap) is a
+[Blood](https://github.com/anomalyco/blood)-powered collection of **cross-platform CLAP 1.2.2
+synthesizer plugins** and **macOS desktop music tools**.
+
+## What works where
+
+| Component | macOS 15+ (Apple Silicon) | Linux x86-64 |
+|---|---|---|
+| **Modal Gong, Orchestral Chimes, Handbell Choir** CLAP plugins | Cocoa GUI or headless (`--no-gui`) | **Blood `pkg/ui` GUI** (X11 embedded/XEmbed in Bitwig or floating; requires wgpu-native/Vulkan) or headless (`--no-gui`) |
+| Plugins exported by SoundMatch | `.clap` bundle directory | `.clap` shared object |
+| **SoundMatch.app**, **CLAP Harness.app**, **ScoreToDAW.app** | Supported and tested; `.app` bundles with icons | Blood sources compile, but the `pkg/ui` Linux desktop renderer needs wgpu-native and the apps are macOS-first (not GUI-tested end-to-end) |
+| C host validators (`tests/modal_host.c`, `tests/clap_host.c`, `clap-validator`) | Supported | Supported |
+
+**CLAP plugins are the cross-platform part of this repo.** The three source-generated modal
+plugins are built by Python generators under `tools/` (Blood DSP + C CLAP shim + GUI), and the
+Linux GUI is a Blood `pkg/ui` helper embedded into the host X11 window. See
+[Building the modal CLAP plugins](#building-the-modal-clap-plugins-macos-and-linux) and
+[Linux Blood UI plugin GUI](#linux-blood-ui-plugin-gui). The desktop apps are macOS-first and
+described next.
+
+### Desktop apps (macOS)
 
 - **SoundMatch.app** turns a short recording of a sound into a playable CLAP instrument plugin
   for Bitwig Studio (or any CLAP host).
@@ -14,10 +34,10 @@ Chimes, Handbell Choir) built from Blood DSP, a small C CLAP shim, and an option
   dynamics, chords, slurs, ties, repeats and form as editable tracks and cue markers.
 
 All ship as `.app` bundles with custom icons (`assets/icons/`). The repository is licensed
-under the [Apache License 2.0](#license); platform support is summarized under
+under the [Apache License 2.0](#license); full platform details are under
 [Platform support](#platform-support).
 
-## Quick start (macOS)
+## Quick start (macOS desktop apps)
 
 ```sh
 # Build all binaries and package SoundMatch.app, CLAP Harness.app and ScoreToDAW.app
@@ -40,14 +60,32 @@ blood build scoretodaw.main -o scoretodaw_app
 ```
 
 `blood run --release soundmatch.main` / `blood run --release clap_harness.main` also work.
-(`blood run` without `--release` uses the unoptimized dev build, ~5× slower training.)
+(`blood run` without `--release` uses the unoptimized dev build, ~5× slower training).
+
+## Quick start (CLAP plugins, macOS and Linux)
+
+```sh
+# Build the modal plugins into ~/Documents/SoundMatch:
+python3 tools/modal_chimes.py   --out ~/Documents/SoundMatch
+python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
+python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
+# optional: headless build
+python3 tools/modal_handbell.py --out /tmp/out --no-gui
+# install locally (macOS ~/Library/Audio/Plug-Ins/CLAP; Linux ~/.clap)
+tools/install_plugin.sh ~/Documents/SoundMatch/HandbellChoir.source/dist/HandbellChoir.clap
+```
+
+On Linux the generators stage and build the Blood `pkg/ui` GUI helper automatically when
+wgpu-native v29 is configured (see [Requirements](#requirements)); otherwise they fall back to
+a headless plugin and print a notice.
 
 ## CLAP Harness
 
 - **Plugin browser**: scans `~/Library/Audio/Plug-Ins/CLAP`, `/Library/Audio/Plug-Ins/CLAP`,
-  every entry in `CLAP_PATH`, and `~/Documents/SoundMatch` (SoundMatch exports) for `.clap`
-  bundles; the list deduplicates identical names. **Open .clap…** loads any bundle/folder
-  directly. A bundle exposing several plugins shows a sub-selection row.
+  `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, every entry in `CLAP_PATH`, and
+  `~/Documents/SoundMatch` (SoundMatch exports) for `.clap` bundles/shared objects; the list
+  deduplicates identical names. **Open .clap…** loads any bundle/file directly. A bundle
+  exposing several plugins shows a sub-selection row.
 - **Play controls**: **Audition C4**, **All notes off**, **Reset plugin**, **Save state** /
   **Load state** (uses the plugin's `clap.state` extension; file at
   `~/Documents/SoundMatch/clap_harness_state.bin`), **Hold notes** toggle, volume slider,
@@ -548,6 +586,7 @@ tools/
   modal_gui_linux.c      Linux CLAP GUI backend (spawns helper, X11 embed, IPC)
   modal_linux_gui.py     builds/stages the Blood pkg/ui Linux helper for generators
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
+  make_blood_clap_mascot.py  three hero medallions + glossy blood drop mascot renderer
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
   package_apps.sh        packages SoundMatch.app, CLAP Harness.app and ScoreToDAW.app bundles
   build_apps.sh          builds all three apps and packages them
@@ -561,6 +600,8 @@ assets/chimes_hero.*      ray-traced 2x chimes stand + gavel hero embedded in Ch
 assets/handbell_hero.*    ray-traced 2x handbell + swirl arcs hero embedded in Handbell GUI
 assets/*_hero.rgba        1040x660 raw RGBA hero images uploaded by the Linux Blood GUI helper
                            (derived from the checked-in hero JPEGs with Pillow)
+assets/blood-clap-mascot.png  2048x2048 mascot: the three hero artworks around a blood drop
+                           (rendered by tools/make_blood_clap_mascot.py)
 vendor/clap/             official CLAP 1.2.2 headers (MIT, see vendor/clap/LICENSE)
 pkg/                     vendored Blood UI packages (MIT, see pkg/LICENSE.blood)
 testdata/                pluck.wav, bell.wav fixtures
