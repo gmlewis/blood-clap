@@ -1,5 +1,6 @@
 /// Headless trainer: `blood run --release soundmatch.train_cli.main -- <target.wav> [out_dir]
-/// [iterations] [population]`. Trains, prints progress, and exports the CLAP plugin.
+/// [iterations] [population] [init_sigma] [smoothing] [extra_sigma] [seed] [pitch]`. Trains,
+/// prints progress, and exports the CLAP plugin.
 namespace soundmatch.train_cli
 
 fn say(msg: str) -> bool needs { std.sys.Stdio } {

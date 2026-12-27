@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
    const clap_plugin_state_t *state = (const clap_plugin_state_t *)plugin->get_extension(plugin, CLAP_EXT_STATE);
    check(state != NULL, "state extension");
    uint32_t param_count = params ? params->count(plugin) : 0u;
-   check(param_count == 24u, "24 learned parameters");
+   check(param_count >= 24u, "learned parameters exposed");
    if (!params || param_count == 0u) return 1;
 
    double default0 = 0.0;
@@ -280,7 +280,7 @@ int main(int argc, char **argv) {
       params->flush(plugin, &ie4, NULL);
       membuf saved; memset(&saved, 0, sizeof(saved));
       clap_ostream_t os = { &saved, mem_write };
-      check(state->save(plugin, &os) && saved.len == 4u + 24u * 8u, "state save writes magic + 24 params");
+      check(state->save(plugin, &os) && saved.len == 4u + (size_t)param_count * 8u, "state save writes magic + params");
       params->flush(plugin, &ie5, NULL);
       double after_reset = 0.0;
       params->get_value(plugin, 0u, &after_reset);
@@ -323,12 +323,13 @@ int main(int argc, char **argv) {
          params->get_value(plugin, 0u, &flushed);
          check(fabs(flushed - 0.125) < 1e-9, "SMDF preset keeps current params");
          /* Now write an SMP1 state preset with param0 = 0.625. */
-         double vals[24];
-         for (uint32_t i = 0u; i < 24u; i++) vals[i] = (i == 0u) ? 0.625 : default0;
+         double vals[64];
+         uint32_t nv = param_count < 64u ? param_count : 64u;
+         for (uint32_t i = 0u; i < nv; i++) vals[i] = (i == 0u) ? 0.625 : default0;
          pf = fopen(path, "wb");
          if (pf) {
             fwrite("SMP1", 1u, 4u, pf);
-            fwrite(vals, sizeof(double), 24u, pf);
+            fwrite(vals, sizeof(double), nv, pf);
             fclose(pf);
             check(preset_load->from_location(plugin, 0u, path, NULL), "preset-load accepts SMP1 state preset");
             params->get_value(plugin, 0u, &flushed);

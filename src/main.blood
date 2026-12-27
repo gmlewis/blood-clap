@@ -43,7 +43,7 @@ struct AppState {
     iteration: u64 = 0u64
     best_reward: f32 = 0.0f32
     mean_reward: f32 = 0.0f32
-    best_params: [f32; 24] = [0.5; 24]
+    best_params: [f32; 31] = [0.5; 31]
     // Export
     export_root: str = ""
     synth_src: str = ""
@@ -295,7 +295,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                 // 2. RL search
                 v.col("card_train", ui.Box { style: card, gap: 8.0f32 }) { mut v =>
                     v.text("h2", "2 · Reinforcement learning search", heading)
-                    v.text("desc", "Cross-entropy policy search: each iteration samples ${POPULATION} candidate instruments from a Gaussian policy over 24 synth parameters, renders and scores them against the target (multi-resolution spectral + RMS envelope reward), then refits the policy toward the ${ELITES} best elites.", muted)
+                    v.text("desc", "Cross-entropy policy search: each iteration samples ${POPULATION} candidate instruments from a Gaussian policy over 31 synth parameters, renders and scores them against the target (multi-resolution spectral + RMS envelope reward), then refits the policy toward the ${ELITES} best elites.", muted)
                     v.row("progress", ui.Box { h: .Fixed(8.0f32), w: .Fixed(340.0f32), style: v.style(pill) }) { mut v =>
                         v.rect("fill", ui.Box { w: .Fixed(bar_w), h: .Fill, style: fill })
                     }
@@ -321,15 +321,21 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                 v.col("card_params", ui.Box { style: card, gap: 6.0f32, h: .Fill }) { mut v =>
                     v.text("h2b", "Learned parameters (normalized 0–1)", heading)
                     v.scroll("params_scroll", ui.Box { h: .Fill, gap: 3.0f32 }) { mut v =>
-                        for r in 0..12u64 {
+                        for r in 0..16u64 {
                             let i = r
-                            let j = r + 12u64
+                            let j = r + 16u64
                             v.row_ix(r, ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
-                                v.col("na", ui.Box { w: .Fixed(128.0f32) }) { mut v => v.text("n", soundmatch.synth.PARAM_NAMES[i], muted) }
-                                v.col("va", ui.Box { w: .Fixed(46.0f32) }) { mut v => v.text("val", fmt2(s.best_params[i]), body) }
+                                if i < soundmatch.synth.N_PARAMS {
+                                    v.col("na", ui.Box { w: .Fixed(128.0f32) }) { mut v => v.text("n", soundmatch.synth.PARAM_NAMES[i], muted) }
+                                    v.col("va", ui.Box { w: .Fixed(46.0f32) }) { mut v => v.text("val", fmt2(s.best_params[i]), body) }
+                                } else {
+                                    v.space()
+                                }
                                 v.col("gap", ui.Box { w: .Fixed(18.0f32) }) { mut v => v.space() }
-                                v.col("nb", ui.Box { w: .Fixed(128.0f32) }) { mut v => v.text("n", soundmatch.synth.PARAM_NAMES[j], muted) }
-                                v.col("vb", ui.Box { w: .Fixed(46.0f32) }) { mut v => v.text("val", fmt2(s.best_params[j]), body) }
+                                if j < soundmatch.synth.N_PARAMS {
+                                    v.col("nb", ui.Box { w: .Fixed(128.0f32) }) { mut v => v.text("n", soundmatch.synth.PARAM_NAMES[j], muted) }
+                                    v.col("vb", ui.Box { w: .Fixed(46.0f32) }) { mut v => v.text("val", fmt2(s.best_params[j]), body) }
+                                }
                             }
                         }
                     }

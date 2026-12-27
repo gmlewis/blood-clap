@@ -16,6 +16,14 @@ test "CEM policy search improves the reward on a synthetic target" {
     truth[soundmatch.synth.P_FM_INDEX] = 0.0
     truth[soundmatch.synth.P_NOISE_LEVEL] = 0.0
     truth[soundmatch.synth.P_UNISON_LEVEL] = 0.0
+    let base = prior_params()
+    truth[soundmatch.synth.P_PARTIAL1_RATIO] = base[soundmatch.synth.P_PARTIAL1_RATIO]
+    truth[soundmatch.synth.P_PARTIAL1_LEVEL] = base[soundmatch.synth.P_PARTIAL1_LEVEL]
+    truth[soundmatch.synth.P_PARTIAL2_RATIO] = base[soundmatch.synth.P_PARTIAL2_RATIO]
+    truth[soundmatch.synth.P_PARTIAL2_LEVEL] = base[soundmatch.synth.P_PARTIAL2_LEVEL]
+    truth[soundmatch.synth.P_PARTIAL3_RATIO] = base[soundmatch.synth.P_PARTIAL3_RATIO]
+    truth[soundmatch.synth.P_PARTIAL3_LEVEL] = base[soundmatch.synth.P_PARTIAL3_LEVEL]
+    truth[soundmatch.synth.P_PARTIAL_DECAY] = base[soundmatch.synth.P_PARTIAL_DECAY]
     let raw = soundmatch.synth.render_norm(truth, sr, frames)
     let target_samples = soundmatch.features.normalize_peak(raw.view_of())
     let target = soundmatch.features.extract_features(target_samples.view_of(), sr)

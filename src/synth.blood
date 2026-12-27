@@ -5,7 +5,7 @@
 /// `src/codegen.blood` stays in sync with this file.
 namespace soundmatch.synth
 
-pub const N_PARAMS: u64 = 24u64
+pub const N_PARAMS: u64 = 31u64
 
 // Normalized parameter indices; every value lives in [0, 1].
 pub const P_PITCH: u64 = 0u64
@@ -32,13 +32,22 @@ pub const P_NOISE_DECAY: u64 = 20u64
 pub const P_DRIVE: u64 = 21u64
 pub const P_FILTER_MODE: u64 = 22u64
 pub const P_FILTER_BLEND: u64 = 23u64
+pub const P_PARTIAL1_RATIO: u64 = 24u64
+pub const P_PARTIAL1_LEVEL: u64 = 25u64
+pub const P_PARTIAL2_RATIO: u64 = 26u64
+pub const P_PARTIAL2_LEVEL: u64 = 27u64
+pub const P_PARTIAL3_RATIO: u64 = 28u64
+pub const P_PARTIAL3_LEVEL: u64 = 29u64
+pub const P_PARTIAL_DECAY: u64 = 30u64
 
 /// Display names for the learned parameters (used by the UI and the CLAP params extension).
-pub const PARAM_NAMES: [str; 24] = [
+pub const PARAM_NAMES: [str; 31] = [
     "Pitch", "Sine", "Saw", "Square", "Triangle", "Detune", "Unison", "FM Ratio",
     "FM Index", "FM Decay", "Pitch Env", "Pitch Env Decay", "Attack", "Decay",
     "Sustain", "Cutoff", "Resonance", "Filter Env", "Filter Env Decay", "Noise",
-    "Noise Decay", "Drive", "Filter Mode", "Filter Blend",
+    "Noise Decay", "Drive", "Filter Mode", "Filter Blend", "Partial 1 Ratio",
+    "Partial 1 Level", "Partial 2 Ratio", "Partial 2 Level", "Partial 3 Ratio",
+    "Partial 3 Level", "Partial Decay",
 ]
 
 const PI_F32: f32 = 3.14159265
@@ -181,10 +190,17 @@ pub struct Patch {
     pub drive_comp: f32
     pub filter_mode: f32
     pub filter_blend: f32
+    pub partial1_ratio: f32
+    pub partial1_level: f32
+    pub partial2_ratio: f32
+    pub partial2_level: f32
+    pub partial3_ratio: f32
+    pub partial3_level: f32
     pub pitch_k: f32
     pub fm_k: f32
     pub filter_k: f32
     pub noise_k: f32
+    pub partial_k: f32
     pub release_k: f32
 }
 
@@ -203,6 +219,7 @@ pub fn Patch.from_norm(p: [f32], sr_in: f32) -> Patch {
     let fm_decay_s = map_log(p[P_FM_DECAY], 0.005, 2.0)
     let filter_env_decay_s = map_log(p[P_FILTER_ENV_DECAY], 0.005, 3.0)
     let noise_decay_s = map_log(p[P_NOISE_DECAY], 0.005, 2.0)
+    let partial_decay_s = map_log(p[P_PARTIAL_DECAY], 0.02, 6.0)
     let release_s = clamp_f32(decay_s, 0.02, 2.0)
     let drive = clamp01(p[P_DRIVE])
     let drive_gain = 1.0 + drive * 9.0
@@ -239,10 +256,17 @@ pub fn Patch.from_norm(p: [f32], sr_in: f32) -> Patch {
         drive_comp
         filter_mode: clamp01(p[P_FILTER_MODE])
         filter_blend: clamp01(p[P_FILTER_BLEND])
+        partial1_ratio: map_log(p[P_PARTIAL1_RATIO], 2.0, 32.0)
+        partial1_level: clamp01(p[P_PARTIAL1_LEVEL]) * 0.8
+        partial2_ratio: map_log(p[P_PARTIAL2_RATIO], 2.0, 32.0)
+        partial2_level: clamp01(p[P_PARTIAL2_LEVEL]) * 0.8
+        partial3_ratio: map_log(p[P_PARTIAL3_RATIO], 2.0, 32.0)
+        partial3_level: clamp01(p[P_PARTIAL3_LEVEL]) * 0.8
         pitch_k: fast_exp(-dt / pitch_env_decay_s)
         fm_k: fast_exp(-dt / fm_decay_s)
         filter_k: fast_exp(-dt / filter_env_decay_s)
         noise_k: fast_exp(-dt / noise_decay_s)
+        partial_k: fast_exp(-dt / partial_decay_s)
         release_k: fast_exp(-dt / release_s)
     }
 }
@@ -262,16 +286,20 @@ pub struct SynthState {
     pub t: f32
     pub ph1: f32
     pub ph2: f32
+    pub php1: f32
+    pub php2: f32
+    pub php3: f32
     pub env_amp: f32
     pub env_pitch: f32
     pub env_fm: f32
     pub env_filter: f32
     pub env_noise: f32
+    pub env_partial: f32
     pub rel_gain: f32
     pub ic1: f32
     pub ic2: f32
     pub noise: u64
-    pub p: [f32; 24]
+    pub p: [f32; 31]
 }
 
 /// Standard 12-tone equal temperament (A4 = key 69 = 440 Hz, C4 = key 60 = 261.63 Hz).
@@ -299,16 +327,20 @@ pub fn SynthState.new(sr: f32) -> SynthState {
         t: 0.0
         ph1: 0.0
         ph2: 0.0
+        php1: 0.0
+        php2: 0.0
+        php3: 0.0
         env_amp: 0.0
         env_pitch: 1.0
         env_fm: 1.0
         env_filter: 1.0
         env_noise: 1.0
+        env_partial: 1.0
         rel_gain: 1.0
         ic1: 0.0
         ic2: 0.0
         noise: NOISE_SEED
-        p: [0.5; 24]
+        p: [0.5; 31]
     }
 }
 
@@ -319,11 +351,15 @@ priv fn trigger_voice(mut st: SynthState, key: i32, velocity: f32) {
     st.t = 0.0
     st.ph1 = 0.0
     st.ph2 = 0.0
+    st.php1 = 0.0
+    st.php2 = 0.0
+    st.php3 = 0.0
     st.env_amp = 0.0
     st.env_pitch = 1.0
     st.env_fm = 1.0
     st.env_filter = 1.0
     st.env_noise = 1.0
+    st.env_partial = 1.0
     st.rel_gain = 1.0
     st.ic1 = 0.0
     st.ic2 = 0.0
@@ -391,6 +427,7 @@ pub fn step(mut st: SynthState, patch: Patch) -> f32 {
     st.env_fm *= patch.fm_k
     st.env_filter *= patch.filter_k
     st.env_noise *= patch.noise_k
+    st.env_partial *= patch.partial_k
     if st.releasing != 0u32 {
         st.rel_gain *= patch.release_k
         if st.rel_gain < 1.0e-5 { st.active = 0u32 }
@@ -469,7 +506,37 @@ pub fn step(mut st: SynthState, patch: Patch) -> f32 {
     let blend = patch.filter_blend
     let tone = input * (1.0 - blend) + filtered * blend
 
-    let shaped = tanh7(tone * patch.drive_gain) * patch.drive_comp
+    // Inharmonic partials (for bells, gongs, metallic percussion), added after the filter so
+    // their shimmer is not removed by the low-pass cutoff.
+    let p_gain = st.env_partial
+    let partials = if p_gain > 1.0e-6 && (patch.partial1_level + patch.partial2_level + patch.partial3_level) > 1.0e-5 {
+        let a = if patch.partial1_level > 1.0e-5 {
+            let v = fast_sin01(st.php1) * patch.partial1_level
+            st.php1 = wrap01(st.php1 + clamp_f32(f * patch.partial1_ratio / sr, 0.0, 0.49))
+            v
+        } else {
+            0.0
+        }
+        let b = if patch.partial2_level > 1.0e-5 {
+            let v = fast_sin01(st.php2) * patch.partial2_level
+            st.php2 = wrap01(st.php2 + clamp_f32(f * patch.partial2_ratio / sr, 0.0, 0.49))
+            v
+        } else {
+            0.0
+        }
+        let c = if patch.partial3_level > 1.0e-5 {
+            let v = fast_sin01(st.php3) * patch.partial3_level
+            st.php3 = wrap01(st.php3 + clamp_f32(f * patch.partial3_ratio / sr, 0.0, 0.49))
+            v
+        } else {
+            0.0
+        }
+        (a + b + c) * p_gain
+    } else {
+        0.0
+    }
+
+    let shaped = tanh7((tone + partials) * patch.drive_gain) * patch.drive_comp
     shaped * st.env_amp * st.rel_gain * st.velocity * 0.6
 }
 
@@ -489,6 +556,6 @@ pub fn render_norm(p: [f32], sr: f32, frames: u64) -> Vec<f32> {
 }
 
 /// Parameter vector whose entries are all 0.5 (the training prior and initial UI display).
-pub fn default_params() -> [f32; 24] {
-    [0.5; 24]
+pub fn default_params() -> [f32; 31] {
+    [0.5; 31]
 }

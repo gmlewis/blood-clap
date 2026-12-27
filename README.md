@@ -129,7 +129,7 @@ DAWproject XML is validated in tests against the official `Project.xsd` / `MetaD
 3. **Listen** to the target and to the learned instrument with one click (`afplay`).
 4. **Export** the learned instrument as a CLAP plugin: SoundMatch writes a self-contained Blood
    project (the trained synth + `@export` entry points), a small C CLAP shim (entry, factory,
-   audio/note ports, 24 host-automatable parameters, state save/load, sample-accurate
+   audio/note ports, 31 host-automatable parameters, state save/load, sample-accurate
    note/MIDI/param event handling), and a `build.sh`. It then runs the build with your installed
    `blood` compiler and Clang, producing a macOS `.clap` bundle at
    `~/Documents/SoundMatch/<Name>.source/dist/<Name>.clap`.
@@ -159,12 +159,13 @@ tools/install_plugin.sh ~/Documents/SoundMatch/SoundMatch-pluck-wav.source/dist/
 ```
 
 `SoundMatch-bell-wav.clap` and `SoundMatch-pluck-wav.clap` (trained on `testdata/bell.wav` and
-`testdata/pluck.wav`) are already installed in `~/Library/Audio/Plug-Ins/CLAP` locally and on
-`glenn-macm2pro`. In Bitwig: rescan plugins, add **SoundMatch …** on an instrument track, play
-notes (standard tuning: C4 = 261.63 Hz, A4 = 440 Hz; the learned pitch lands on its nearest MIDI key — bell on C5, pluck on A3 — and transposes cleanly across the keyboard), and tweak the 24 knobs. Plugins pass
+`testdata/pluck.wav`) plus `SoundMatch-top-gun-gong-wav.clap` (trained on
+`~/Downloads/top-gun-gong.wav`, 31-param synth with inharmonic partials; native root key ~D2)
+are installed in `~/Library/Audio/Plug-Ins/CLAP` locally and on `glenn-macm2pro`. In Bitwig: rescan plugins, add **SoundMatch …** on an instrument track, play
+notes (standard tuning: C4 = 261.63 Hz, A4 = 440 Hz; the learned pitch lands on its nearest MIDI key — bell on C5, pluck on A3 — and transposes cleanly across the keyboard), and tweak the knobs. Plugins pass
 `clap-validator` (35/44; 0 failed, 9 skipped optional extensions) and the standalone host.
 Generated plugins implement `clap.preset-load/2` (and `.draft/2`) for non-`.clap-preset` preset
-files, and `clap.state.load` accepts either `SMP1` + 24 doubles (restore parameters) or the
+files, and `clap.state.load` accepts either `SMP1` + parameter doubles (restore parameters) or the
 `SMDF` default-state marker (keep the baked-in learned defaults, used by ScoreToDAW). Bitwig's
 `.clap-preset` files are a container: ASCII `clap`, big-endian u32 plugin-ID length, plugin-ID
 bytes, then the raw `clap.state` payload.
@@ -210,12 +211,13 @@ tools/validate_plugin.sh /tmp/out/SoundMatch-pluck-wav.source/dist/SoundMatch-pl
 ## How it works
 
 - **Synth model** (`src/synth.blood`, std-only pure Blood): a single-voice, sample-rate-
-  independent instrument with 24 normalized parameters — pitch (55–4186 Hz, key-tracked),
+  independent instrument with 31 normalized parameters — pitch (55–4186 Hz, key-tracked),
   sines/saw/square/triangle waveform blend, detuned unison, 2-op FM (ratio, index, decay),
   pitch envelope, ADSR amp envelope (note-off releases with the decay time), state-variable
   filter (cutoff, resonance, envelope amount/decay, continuous LP↔BP↔HP mode, dry/filter
-  blend), noise burst with decay, and soft-clip drive. The same file is compiled into the app
-  and copied (namespace-renamed) into every generated plugin.
+  blend), noise burst with decay, soft-clip drive, plus three inharmonic sine partials
+  (ratio/level each, shared decay) for bells, gongs and metallic percussion. The same file is
+  compiled into the app and copied (namespace-renamed) into every generated plugin.
 - **Reward** (`src/features.blood`): for STFT windows 512/2048/4096, mean per-frame spectral
   convergence (`‖M_target − M_candidate‖ / ‖M_target‖`), log-frequency band-energy distance
   (24/36/48 bands), and log-RMS envelope distance. Reward = `1 / (1 + loss)`.

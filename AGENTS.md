@@ -137,7 +137,7 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
     (`missing clap_preset_load implementation` / `clap preset load failed` if absent). For
     `.clap-preset` files Bitwig uses a Bitwig state container + `clap.state.load` instead (see
     below). Host extension `clap_host_preset_load_t { on_error, loaded }` is optional. Generated
-    SoundMatch plugins accept `SMP1` + 24 doubles (restore params) or `SMDF`/other (keep baked
+    SoundMatch plugins accept `SMP1` + parameter doubles (restore params) or `SMDF`/other (keep baked
     defaults) and call host `loaded` if available.
   - **Bitwig `.clap-preset` container** (verified by disassembling
     `BitwigPluginHost-ARM64-NEON` in `Bitwig Plug-in Host ARM64-NEON.app`, `ClapPluginInstance`):
@@ -148,7 +148,7 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
     `plugin ID do not match` (ID mismatch). Bitwig saves the same container via
     magic + ID string + `clap.state.save`. Initial state loading calls `clap.state.load`, so
     SoundMatch `state.load` accepts the `SMDF` marker (keep baked learned defaults) in addition
-    to `SMP1` + 24 doubles. Bitwig's importer copies `<State>` only if the destination basename
+    to `SMP1` + parameter doubles. Bitwig's importer copies `<State>` only if the destination basename
     does not already exist in `~/Library/Application Support/Bitwig/Bitwig Studio/plugin-states`
     — use unique preset filenames (e.g. `scoretodaw-track-N-*.clap-preset`) and remove stale
     cached copies when changing the format.
@@ -244,8 +244,11 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   (sine/saw/square/triangle, normalized; all <= 0.05 -> sine), detune cents, unison level, FM
   ratio/index/decay, pitch env amount/decay, attack/decay/sustain amp env (note-off release
   uses the decay time), SVF filter cutoff/resonance/env amount/env decay plus `P_FILTER_MODE`
-  (0 LP -> 0.5 BP -> 1 HP) and `P_FILTER_BLEND` (dry/filter mix), noise level/decay, drive.
-  `SynthState` is `@repr(C) @derive(Copy)` with `p: [f32; 24]` (kept in C-owned memory in the
+  (0 LP -> 0.5 BP -> 1 HP) and `P_FILTER_BLEND` (dry/filter mix), noise level/decay, drive, and
+  three inharmonic sine partials `P_PARTIAL{1,2,3}_RATIO` (2–32× fundamental) /
+  `P_PARTIAL{1,2,3}_LEVEL` plus shared `P_PARTIAL_DECAY` (0.02–6 s), mixed after the filter so
+  gong/bell/metallic shimmer survives low-pass cutoff. `N_PARAMS = 31` (24 legacy params +
+  7 partial params appended). `SynthState` is `@repr(C) @derive(Copy)` with `p: [f32; 31]` (kept in C-owned memory in the
   plugin). `Patch.from_norm(p, sr)` computes all per-sample coefficients; `step(mut st, patch)`
   renders one sample; `render_norm(p, sr, frames)` is the trainer path; `note_on(st, key,
   velocity)` uses standard 12-TET (`midi_hz(key)`: key 60 = C4 = 261.63 Hz, key 69 = A4 = 440 Hz) and sets `pitch_scale = midi_hz(key) / patch.freq_hz`; `step` multiplies the filter cutoff by `pitch_scale`, so the patch transposes as a whole and the nearest MIDI root key `learned_root_key(patch.freq_hz)` reproduces the trained timbre. `render_norm` bypasses `note_on` and calls `trigger_voice` with `freq_hz = patch.freq_hz` and `pitch_scale = 1.0`, so training is unchanged. (Earlier builds mapped key 60 to the learned base pitch for every plugin, which made the harness's C4 wildly different between instruments — e.g. bell ~524 Hz and pluck ~221 Hz; fixed. Re-export existing `.source` plugin projects by replacing their `plugin.blood` synth section with the new `src/synth.blood` (namespace renamed) and rerunning `build.sh`.)
@@ -282,8 +285,8 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   relative (build.sh `cd`s to its own dir first). The generated `plugin.blood` reads the synth
   source at export time via `resolve_synth_src()` (so the app must be run from the repo or
   have a binary beside `src/`; env `SOUNDMATCH_SRC` overrides). The C shim implements entry,
-  factory, plugin vtable, audio-ports (stereo out), note-ports (CLAP + MIDI), params (24
-  automatables with default = learned value), state (magic "SMP1" + 24 f64, rescan on load),
+  factory, plugin vtable, audio-ports (stereo out), note-ports (CLAP + MIDI), params (31
+  automatables with default = learned value), state (magic "SMP1" + 31 f64, rescan on load),
   preset-load (`clap.preset-load/2` + `.draft/2`; `SMP1` restores params, `SMDF`/other keeps
   baked defaults, calls host `loaded`), and sample-accurate event splitting (NOTE_ON/OFF/CHOKE,
   PARAM_VALUE, MIDI 0x90/0x80). It ignores host callbacks (host pointer stored only for the
@@ -296,10 +299,12 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   overrides the export root (`~/Documents/SoundMatch` default); `SOUNDMATCH_SRC`,
   `SOUNDMATCH_CLAP_INCLUDE`, `SOUNDMATCH_HOME`, `BLOOD` as in README.
 - **Dev helpers**: `src/train_cli.blood` (headless trainer: target, out_dir, iterations,
-  population, init_sigma, smoothing, extra_sigma, seed; writes best.wav + prints breakdown),
-  `src/export_demo.blood` (fixed patch export to `/tmp/soundmatch-demo`), `src/profile.blood`
-  (hand-patch reward probe). Keep `src/synth.blood` and the `SHIM_TEMPLATE` param names/count
-  in sync when changing `N_PARAMS` (currently 24).
+  population, init_sigma, smoothing, extra_sigma, seed, optional normalized initial pitch
+  override; writes best.wav + prints breakdown), `src/export_demo.blood` (fixed patch export
+  to `/tmp/soundmatch-demo`), `src/profile.blood` (hand-patch reward probe). Keep
+  `src/synth.blood` and the `SHIM_TEMPLATE` param names/count in sync when changing
+  `N_PARAMS` (currently 31). Note `tests/clap_host.c` reads the param count dynamically so
+  old 24-param plugins (bell/pluck) and new 31-param plugins both pass.
 
 ## CLAP Harness app (harness/ package)
 

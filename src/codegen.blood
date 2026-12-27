@@ -54,7 +54,7 @@ pub fn display_title(name: str) -> str {
     t
 }
 
-fn defaults_c_array(params: [f32; 24]) -> str {
+fn defaults_c_array(params: [f32; 31]) -> str {
     let s = ""
     for k in 0..soundmatch.synth.N_PARAMS {
         s.push("   ")
@@ -147,7 +147,7 @@ mkdir -p "##)
 pub fn export_plugin(
     out_root: str,
     title: str,
-    params: [f32; 24],
+    params: [f32; 31],
     synth_src_path: str,
     clap_include: str,
     blood_bin: str,
@@ -288,7 +288,7 @@ const SHIM_TEMPLATE: str = r##"
 #include <stdio.h>
 #include <clap/clap.h>
 
-#define SM_N_PARAMS 24
+#define SM_N_PARAMS 31
 #define SM_STATE_BYTES 1024
 
 extern void sm_init(void *state, double sample_rate);
@@ -303,6 +303,8 @@ static const char *const sm_param_names[SM_N_PARAMS] = {
    "FM Index", "FM Decay", "Pitch Env", "Pitch Env Decay", "Attack", "Decay",
    "Sustain", "Cutoff", "Resonance", "Filter Env", "Filter Env Decay", "Noise",
    "Noise Decay", "Drive", "Filter Mode", "Filter Blend",
+   "Partial 1 Ratio", "Partial 1 Level", "Partial 2 Ratio", "Partial 2 Level",
+   "Partial 3 Ratio", "Partial 3 Level", "Partial Decay",
 };
 
 static const double sm_param_defaults[SM_N_PARAMS] = {
