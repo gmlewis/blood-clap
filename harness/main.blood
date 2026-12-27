@@ -57,7 +57,6 @@ const WINDOW_W: f32 = 1180.0
 const WINDOW_H: f32 = 840.0
 const KNOB_COLS: u64 = 6u64
 const MAX_SHOWN_PARAMS: u64 = 96u64
-const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 @derive(Copy)
 enum Msg {
@@ -126,64 +125,6 @@ struct AppState {
     status: str = "Scanning for CLAP plugins…"
 }
 
-fn take_text(buf: [u8], n: i32) -> str {
-    if n <= 0 { return "" }
-    let len = n.to_u64()
-    let cap = buf.len()
-    let take = if len < cap { len } else { cap }
-    std.text.from_utf8_slice(buf[0..take]) ?? ""
-}
-
-fn buf_text(buf: [u8]) -> str {
-    let end = buf.len()
-    for i in 0..buf.len() {
-        if buf[i] == 0u8 {
-            end = i
-            break
-        }
-    }
-    if end == 0u64 { return "" }
-    std.text.from_utf8_slice(buf[0..end]) ?? ""
-}
-
-fn clipped(s: str, max_len: u64) -> str {
-    if s.len() <= max_len { return s.clone() }
-    let cut = s.floor_char_boundary(max_len)
-    let out = s[0..cut].clone()
-    out.push("..")
-    out
-}
-
-fn fmt_pct(x: f32) -> str {
-    std.text.fmt_f32_fixed(x * 100.0f32, 0u64)
-}
-
-fn is_black_key(key: i32) -> bool {
-    let pc = (key % 12i32 + 12i32) % 12i32
-    pc == 1i32 || pc == 3i32 || pc == 6i32 || pc == 8i32 || pc == 10i32
-}
-
-fn note_name(key: i32) -> str {
-    let k = if key < 0i32 { 0i32 } else { key }
-    let pc = (k % 12i32).to_u64()
-    let oct = (k / 12i32) - 1i32
-    "${NOTE_NAMES[pc]}${oct}"
-}
-
-fn base_name(path: str) -> str {
-    let start = 0u64
-    let i = 0u64
-    while i < path.len() {
-        if path.byte(i) == '/' { start = i + 1u64 }
-        i += 1u64
-    }
-    path[start..].clone()
-}
-
-fn strip_clap_suffix(name: str) -> str {
-    if name.ends_with(".clap") { name[0..(name.len() - 5u64)].clone() } else { name.clone() }
-}
-
 fn push_unique(mut out: Vec<str>, path: str) {
     for p in out {
         if p == path { return }
@@ -236,7 +177,7 @@ fn scan_plugins(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
     s.bundle_paths.clear()
     s.bundle_labels.clear()
     for p in found {
-        let label = strip_clap_suffix(base_name(p))
+        let label = harness_logic.strip_clap_suffix(harness_logic.base_name(p))
         let dup = for existing in s.bundle_labels {
             if existing == label { break true }
         } else {
@@ -252,33 +193,33 @@ fn scan_plugins(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
 fn hx_plugin_name_str(index: i32) -> str needs { Hx } {
     let buf: Vec<u8> = Vec.filled(256u64, 0u8)
     let n = Hx.hx_plugin_name(index, mut buf)
-    take_text(buf.view_of(), n)
+    harness_logic.take_text(buf.view_of(), n)
 }
 fn hx_plugin_id_str(index: i32) -> str needs { Hx } {
     let buf: Vec<u8> = Vec.filled(256u64, 0u8)
     let n = Hx.hx_plugin_id(index, mut buf)
-    take_text(buf.view_of(), n)
+    harness_logic.take_text(buf.view_of(), n)
 }
 fn hx_plugin_vendor_str(index: i32) -> str needs { Hx } {
     let buf: Vec<u8> = Vec.filled(256u64, 0u8)
     let n = Hx.hx_plugin_vendor(index, mut buf)
-    take_text(buf.view_of(), n)
+    harness_logic.take_text(buf.view_of(), n)
 }
 fn hx_plugin_version_str(index: i32) -> str needs { Hx } {
     let buf: Vec<u8> = Vec.filled(256u64, 0u8)
     let n = Hx.hx_plugin_version(index, mut buf)
-    take_text(buf.view_of(), n)
+    harness_logic.take_text(buf.view_of(), n)
 }
 fn hx_plugin_desc_str(index: i32) -> str needs { Hx } {
     let buf: Vec<u8> = Vec.filled(1024u64, 0u8)
     let n = Hx.hx_plugin_description(index, mut buf)
-    take_text(buf.view_of(), n)
+    harness_logic.take_text(buf.view_of(), n)
 }
 
 fn param_text(index: i32, value: f64) -> str needs { Hx } {
     let buf: Vec<u8> = Vec.filled(256u64, 0u8)
     let n = Hx.hx_param_text(index, value, mut buf)
-    take_text(buf.view_of(), n)
+    harness_logic.take_text(buf.view_of(), n)
 }
 
 fn load_params(mut s: AppState) needs { Hx } {
@@ -294,7 +235,7 @@ fn load_params(mut s: AppState) needs { Hx } {
         let val = Hx.hx_param_value(i.to_i32())
         let flags = Hx.hx_param_flags(i.to_i32())
         let txt = param_text(i.to_i32(), val)
-        let name = take_text(namebuf.view_of(), nn)
+        let name = harness_logic.take_text(namebuf.view_of(), nn)
         s.params.push(ParamView {
             name: if name.is_empty() { "Parameter ${i}" } else { name }
             min: lo
@@ -332,7 +273,7 @@ fn open_plugin(mut s: AppState, index: i64) needs { Hx } {
         s.params.clear()
         s.param_total = 0u64
         s.audio_running = false
-        s.status = "Could not open plugin: ${buf_text(err.view_of())}"
+        s.status = "Could not open plugin: ${harness_logic.buf_text(err.view_of())}"
         return
     }
     s.selected_plugin = index
@@ -360,7 +301,7 @@ fn open_plugin(mut s: AppState, index: i64) needs { Hx } {
     let at = if s.has_audio { "audio output" } else { "no audio output" }
     s.status = "Loaded ${s.plugin_name} — ${s.param_total} parameters, $nt, $at."
     if rc > 0 {
-        s.status = "Loaded ${s.plugin_name}. Audio device: ${buf_text(err.view_of())}"
+        s.status = "Loaded ${s.plugin_name}. Audio device: ${harness_logic.buf_text(err.view_of())}"
     }
 }
 
@@ -382,7 +323,7 @@ fn open_bundle_path(mut s: AppState, path: str) needs { Hx } {
         s.has_gui = false
         s.gui_open = false
         s.audio_running = false
-        s.status = "Could not load ${base_name(path)}: ${buf_text(err.view_of())}"
+        s.status = "Could not load ${harness_logic.base_name(path)}: ${harness_logic.buf_text(err.view_of())}"
         return
     }
     s.plugin_names.clear()
@@ -396,7 +337,7 @@ fn open_bundle_path(mut s: AppState, path: str) needs { Hx } {
     }
     if known < 0i64 {
         s.bundle_paths.push(path.clone())
-        s.bundle_labels.push(strip_clap_suffix(base_name(path)))
+        s.bundle_labels.push(harness_logic.strip_clap_suffix(harness_logic.base_name(path)))
         s.selected_bundle = s.bundle_paths.len().to_i64() - 1i64
     } else {
         s.selected_bundle = known
@@ -559,7 +500,7 @@ fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Hx, std.sy
                 let err: Vec<u8> = Vec.filled(512u64, 0u8)
                 let path = state_path()
                 let rc = Hx.hx_save_state(path, mut err)
-                s.status = if rc == 0 { "Saved plugin state to $path" } else { "Save state failed: ${buf_text(err.view_of())}" }
+                s.status = if rc == 0 { "Saved plugin state to $path" } else { "Save state failed: ${harness_logic.buf_text(err.view_of())}" }
             }
         }
         .LoadState => {
@@ -571,7 +512,7 @@ fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Hx, std.sy
                     refresh_param_values(mut s)
                     s.status = "Loaded plugin state from $path"
                 } else {
-                    s.status = "Load state failed: ${buf_text(err.view_of())}"
+                    s.status = "Load state failed: ${harness_logic.buf_text(err.view_of())}"
                 }
             }
         }
@@ -693,7 +634,7 @@ fn knob<Msg: std.Clone>(
     let fill = theme.accent
     let ink = theme.text
     v.col(key, ui.Box { w: .Fixed(104.0f32), gap: 1.0f32, align: .Center }) { mut v =>
-        v.text("name", clipped(p.name, 15u64), name_st)
+        v.text("name", harness_logic.clipped(p.name, 15u64), name_st)
         v.stack("knob", ui.Box { w: .Fixed(86.0f32), h: .Fixed(86.0f32) }) { mut v =>
             v.canvas("dial", ui.Size { w: 86.0f32, h: 86.0f32 }, |mut c, _t| {
                 paint_knob(mut c, ratio, body, rim, track, fill, ink)
@@ -704,7 +645,7 @@ fn knob<Msg: std.Clone>(
                 if std.f32.abs(r - ratio) < 0.0005f32 { .None } else { .Some(on_change(r)) }
             })
         }
-        v.text("val", clipped(p.text, 12u64), val_st)
+        v.text("val", harness_logic.clipped(p.text, 12u64), val_st)
     }
 }
 
@@ -786,7 +727,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         v.text("pname", s.plugin_name, ptitle)
                         v.text("meta", "${s.plugin_vendor} · v${s.plugin_version} · ${s.plugin_id}", meta)
                         if !s.plugin_desc.is_empty() {
-                            v.text("desc", clipped(s.plugin_desc, 150u64), muted)
+                            v.text("desc", harness_logic.clipped(s.plugin_desc, 150u64), muted)
                         }
                         if s.has_input {
                             v.text("input_note", "Audio input detected: a quiet 220 Hz test tone is fed in so effects make sound.", muted)
@@ -831,7 +772,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                             step: 0.01f32
                             width: 160.0f32
                         }, .Dark, |x| Msg.Volume(x))
-                        v.text("vol_val", "${fmt_pct(s.volume)}%", body)
+                        v.text("vol_val", "${harness_logic.fmt_pct(s.volume)}%", body)
                         v.space()
                         v.text("lvl_lbl", "Output", muted)
                         ui.kit.meter(mut v, "lvl", ui.clamp01(s.level), 0.75f32, 0.95f32, 140.0f32, .Dark)
@@ -844,7 +785,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         for k in 0..25u64 {
                             let key = 48i32 + k.to_i32()
                             let active = s.held_keys[key.to_u64()]
-                            let black = is_black_key(key)
+                            let black = harness_logic.is_black_key(key)
                             let bg = if active { t.accent } else if black { ui.Color.from_rgb(0x1b1c21u32, 1.0) } else { ui.Color.from_rgb(0xe8e8ec, 1.0) }
                             let fg = if active { ui.Color.from_rgb(0xffffffu32, 1.0) } else if black { ui.Color.from_rgb(0xb4b4beu32, 1.0) } else { ui.Color.from_rgb(0x18181bu32, 1.0) }
                             let key_st = v.style(ui.Style {
@@ -859,7 +800,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                             })
                             v.col_ix(k, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: key_st }, |mut v| {
                                 v.on_click(Msg.NoteDown(key))
-                                v.text("lbl", note_name(key), lbl_st)
+                                v.text("lbl", harness_logic.note_name(key), lbl_st)
                             })
                         }
                     }

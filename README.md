@@ -291,16 +291,18 @@ ringing):
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 ```
 
-- **Bell model**: 30 partial entries × split doublets = 60 modes × 32 voices, fitted to a C5
-  cast handbell; the parameter table is embedded in `tools/modal-handbell.blood` (no audio input
-  needed to build). The dominant partials are 3× (1570 Hz), 1× (523 Hz), and 2× (1046 Hz), with
-  a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper partials (3.77×,
-  4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus fast-decaying 11.5–28×
-  shimmer). Each partial has a split doublet for slow shimmer/beating. Below middle C
-  (261.6 Hz) only the 1× prime is reinforced (energy-normalized to preserve loudness) so low
-  bells are heard at their true pitch; all upper partials keep their original relative levels
-  and timbre, and middle C and above are bit-identical to the original. The strike is a short
-  contact click + soft "thock".
+- **Bell model**: four per-register modal tables fitted to recorded C3, C4, C5, and B5
+  handbells (`assets/handbell_fit.json`, no audio input needed to build), each with up to 112
+  modes × 32 voices. Each table captures the slowly decaying 1×/2×/3× and inharmonic partials,
+  split beating components with per-mode stereo pan and inter-channel phase, plus fast-decaying
+  low/mid and high-frequency strike-transient modes (tau ≈ 0.3–150 ms). A note plays the
+  nearest anchor table transposed to its pitch, matching each anchor's partial ratios,
+  frequencies, amplitudes, decay times, phases and stereo field. A per-anchor band-limited
+  clapper-click noise burst (fast 4 ms + slow 40 ms envelope) covers the remaining broadband
+  strike transient. Anchor notes reproduce the recordings closely: waveform correlation
+  0.985–0.993, spectral cosine 0.991–0.997, RMS within ±1%, and matched peak level and stereo
+  balance. Defaults are dry/neutral (`Swing Depth 0`, `Room 0`, `Drive 0` bypass, `Tone 1`
+  bypass, `Strike .5`, `Attack 0`, `Mallet Tone .5`) so the raw recorded timbre is heard.
 - **Gyratory swing** (simulates circular motion away/up/back): directional-projection tremolo
   (`Swing Depth`), timbral brightness sweep as high partials beam differently (`Tone Sweep`),
   per-partial phase-shift/chorus modulation (`Phase`), stereo swirl panning, a very subtle
@@ -644,7 +646,7 @@ Third-party components and provenance:
 - `pkg/` contains vendored Blood packages copied from
   [anomalyco/blood](https://github.com/anomalyco/blood), MIT License — see `pkg/LICENSE.blood`.
 - `testdata/bell.wav` and `testdata/pluck.wav` are small audio fixtures used by tests.
-- No third-party audio recordings are included. The Modal Gong fitted mode table is checked
-  in at `assets/modal_gong_fit.json`; the Handbell Choir generator embeds its fitted parameter
-  table. Hero/mascot artwork (`assets/*_hero.*`, `assets/blood-clap-mascot.png`) is rendered
-  by scripts in `tools/`.
+- No third-party audio recordings are included. Fitted parameter data is checked in at
+  `assets/modal_gong_fit.json` (Modal Gong) and `assets/handbell_fit.json` (Handbell Choir,
+  four fitted anchor tables). Hero/mascot artwork (`assets/*_hero.*`,
+  `assets/blood-clap-mascot.png`) is rendered by scripts in `tools/`.

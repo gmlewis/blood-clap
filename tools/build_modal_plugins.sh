@@ -1,7 +1,8 @@
 #!/bin/sh
 # Rebuild all three modal CLAP plugins (ModalGong, OrchestralChimes, HandbellChoir) from
 # the sources in this repo. No external recordings are required: ModalGong uses the
-# fitted modal table in assets/modal_gong_fit.json, Chimes and Handbell are procedural.
+# fitted modal table in assets/modal_gong_fit.json, Handbell Choir uses the four
+# per-register tables in assets/handbell_fit.json, and Chimes is procedural.
 #
 # Usage: tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]
 #   OUT_DIR defaults to ~/Documents/SoundMatch

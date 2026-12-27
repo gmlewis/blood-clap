@@ -43,7 +43,7 @@ jobs:
         run: blood check
 
       - name: blood lint
-        run: blood lint src harness scoretodaw modal_gui_linux tools
+        run: blood lint src harness harness_logic scoretodaw modal_gui_linux tools
 
       - name: Prune Blood build cache
         if: always()
@@ -59,11 +59,16 @@ jobs:
         id: blood
         uses: ./.github/actions/setup-blood
 
-      - name: Ensure Clang toolchain
+      - name: Ensure Linux build toolchain
         run: |
           if ! command -v clang >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends clang
+          fi
+          # CLAP Harness host engine (harness/host_engine.c) streams through ALSA on Linux.
+          if [ ! -f /usr/include/alsa/asoundlib.h ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libasound2-dev
           fi
           clang --version
 
@@ -76,7 +81,12 @@ jobs:
             blood-cache-linux-x86_64-${{ steps.blood.outputs.version }}-${{ github.job }}-
 
       - name: blood test
-        run: blood test src scoretodaw harness
+        run: blood test src scoretodaw harness_logic
+
+      # harness_logic tests are FFI-free; build the real host here so the C engine
+      # (harness/host_engine.c + ALSA) is still compiled and linked in CI.
+      - name: Build CLAP Harness host
+        run: blood build clap_harness.main -o /tmp/clap_harness
 
       - name: Prune Blood build cache
         if: always()

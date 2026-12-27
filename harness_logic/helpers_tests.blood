@@ -1,0 +1,22 @@
+namespace harness_logic.tests
+
+test "note labels and black-key layout" {
+    assert harness_logic.note_name(60i32) == "C4"
+    assert harness_logic.note_name(61i32) == "C#4"
+    assert harness_logic.note_name(69i32) == "A4"
+    assert harness_logic.note_name(48i32) == "C3"
+    assert harness_logic.is_black_key(61i32) && harness_logic.is_black_key(63i32) && harness_logic.is_black_key(66i32)
+    assert !harness_logic.is_black_key(60i32) && !harness_logic.is_black_key(64i32) && !harness_logic.is_black_key(65i32)
+}
+
+test "path and text helpers" {
+    assert harness_logic.base_name("/a/b/SoundMatch-bell-wav.clap") == "SoundMatch-bell-wav.clap"
+    assert harness_logic.strip_clap_suffix("SoundMatch-bell-wav.clap") == "SoundMatch-bell-wav"
+    assert harness_logic.strip_clap_suffix("plain") == "plain"
+    assert harness_logic.clipped("hello world", 5u64) == "hello.."
+    assert harness_logic.clipped("hi", 5u64) == "hi"
+    let raw: [u8; 8] = b"ab\x00cd\x00\x00\x00"
+    assert harness_logic.buf_text(raw) == "ab"
+    assert harness_logic.take_text(raw, 2i32) == "ab"
+    assert harness_logic.take_text(raw, 0i32) == ""
+}

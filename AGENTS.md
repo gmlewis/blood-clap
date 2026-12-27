@@ -11,7 +11,7 @@ and a Blood `pkg/ui` helper on Linux.
 blood check
 blood test -k soundmatch     # 22 tests
 blood test -k scoretodaw     # 5 tests
-blood test -k clap_harness   # 2 tests
+blood test -k harness_logic  # 2 tests
 blood lint src harness scoretodaw modal_gui_linux tools
 blood build soundmatch.main -o soundmatch
 blood build clap_harness.main -o clap_harness
@@ -162,8 +162,8 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
   `authority`/`doc`/`handoff`/`render_plan`, and `abi`, `gpu`, `motion`, `verify`; unused
   nested package dirs removed). Do not rely on `blood pkg add`; it clones the whole Blood
   repository and can fail on slow networks.
-- `workspace.blood`: `members: ["pkg/**", ".", "harness", "scoretodaw", "modal_gui_linux",
-  "tools"]` — root `"."` is required or `src/` is ignored. Root `package.blood` has `src:
+- `workspace.blood`: `members: ["pkg/**", ".", "harness", "harness_logic", "scoretodaw",
+  "modal_gui_linux", "tools"]` — root `"."` is required or `src/` is ignored. Root `package.blood` has `src:
   "src"` and caps `.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio`; deps `ui`,
   `ui.app`, `ui.desktop` with `allow_ffi: true`. Local workspace deps refuse `allow_callbacks`;
   plain `allow_ffi: true` suffices. `tools/package.blood` (`name: "tools"`, `src: "."`) is a
@@ -419,46 +419,59 @@ numpy/Pillow and are optional (outputs checked in).
 
 ### Handbell Choir (`tools/modal-handbell.blood`, `tools/handbell_gui.m`)
 
-- **Bell model**: 30 rows × split doublets = 60 modes × 32 voices; table in `build_modes()`
-  columns `(ratio, amp, tau, split, partner_ratio, partner_phase01, partner_tau_mult)`.
-  Dominant partials 3× (1570 Hz at C5), 1× (523 Hz), 2× (1046 Hz); bright attack cluster
-  1.77–2.03×; inharmonic uppers 3.77, 4.0, 4.72, 5.69, 6.0, 7.03, 8.38, 9.64, 9.87, 10.89×
-  plus fast-decaying 11.49–28.14×; split doublets up to ~18 Hz apart. Base ratios only in
-  `MODE_RATIO`; `MODE_DETUNE` ±split/2 applied once in `note_on`:
-  `f = f0*ratio*(1 + detune*shimmer_scale)`.
-- **Low-note pitch reinforcement**: same below-middle-C scheme as Chimes but with
-  `LOW_BOOST=5.0`, `LOW_BOOST_MAX=4.0` and the same energy normalization; only the 1× prime
-  pair (`MODE_OCT<0.2`) is lifted, all upper partials (including the 1.77–2.03× cluster) are
-  kept at their original relative levels (scaled together with the note by `energy_norm`,
-  which is ~0.85–0.91 at F2; upper partials are only ~1–3 dB lower overall). F3 and above are
-  bit-identical (`low_t = 0`). At Bitwig F2 (key 53, 174.6 Hz) the 1× prime is ~2× stronger
-  and the upper partials keep their original ratios. Note Gong is deliberately anchored to
-  the fitted gong's D2 (73.68 Hz, ~+6c vs A440) because the user wanted D2 unchanged;
-  Chimes/Handbell fundamentals measure within ~1c of equal temperament. Default Shimmer .5
-  => `shimmer_scale=1.0`, `partner_weight=1.0`; `shimmer_scale=.35+1.30p`,
-  `partner_weight=.25+1.50p`; `MODAL_GAIN=.30`.
-- **Strike**: short contact click + rubber thock: `prev_noise` mallet one-pole LP →
-  `prev_noise_slow` LP2; `prev_noise_raw` slow average α .12 gives `hp=nf-slow`;
-  `(lp2*.45 + hp*1.25)*strike`, envelope tau .010 s. Defaults: Volume .5, Tune .5, Bright .5,
-  Decay .5, Release .72, Attack .35, Strike .32, Mallet Tone .50, Shimmer .50, Tone .95,
-  Drive .05, Width .5, Swing Rate .5, Swing Depth .30, Tone Sweep .35, Doppler .25, Phase
-  .25, Room .18.
-- **Gyratory swing DSP**: per-voice `swing_ph` starts 0; Swing Rate `map_log(.15..2.5 Hz)`;
-  projection `proj=.5+.5*cos`; `dir_gain=1-swing_depth*(1-proj)`; per-mode gain
-  `1 - (1-proj)*hi_mod*MODE_BEAM[k]`, `hi_mod=swing_depth*(.25+1.1*ToneSweep)`; stereo swirl
+- **Bell model**: four per-register modal tables fitted from recorded C3/C4/C5/B5 handbells
+  in `assets/handbell_fit.json` (keys 48/60/72/83). Each anchor occupies `N_MODES=112` slots
+  (4×112=448 table entries) and contains slowly decaying partials, split beating components,
+  and fast-decaying strike-transient modes; actual mode counts are C3 111, C4 112, C5 104,
+  B5 112 (`ANCHOR_COUNTS`; loops use per-voice `n_modes`, so padding slots cost no CPU). A note
+  picks the nearest anchor (`key<54` C3, `<66` C4, `<78` C5, else B5) and transposes it to
+  `f0 = midi_hz(key)*tune`; mode frequency `f = f0*ratio`. Long-mode fit: true onset at the
+  strike (not MP3 pre-echo), local ESPRIT per spectral cluster, global complex least squares
+  on L/R analytic signals (skip 30 ms). Early residual was then fitted with oversampled ESPRIT
+  short modes (low/mid + HF, tau ~0.3–150 ms) and coefficients solved jointly over 0–90 ms.
+  Export per mode: amplitude `sqrt((|cl|²+|cr|²)/2)` (cosine amplitude), equal-power pan,
+  base phase from left channel precompensated by `-f/sr` for the template's one-sample
+  oscillator advance, right-channel phase delta `rphase` stored via `TABLE_RCOS/RSIN` and
+  applied as `gr*im + gr_re*re` (`gr_re` state array). `tau` clamp lowered to 0.00015 s for
+  transient modes. `AMP_SCALE=4.48`, `MODAL_GAIN=0.30`; no low-note boost (fitted C3/C4/C5/B5
+  tables are already in tune to <1c). Default `Shimmer=.5` => `partner_weight=1.0`.
+- **Strike click**: per-anchor band-limited noise burst (SVF bandpass driven by white noise,
+  fast envelope tau 4 ms + slow tau 40 ms) added on top of the fitted transient modes.
+  Asset anchor fields `noise_fc/noise_q/noise_slow/noise_gain` are emitted as
+  `ANCHOR_NOISE_*` arrays: C3 fc 4085.7 Hz Q 6 slow 1.0 internal gain .0612; C4 fc 5443 Q .18
+  slow .85 gain .492; C5 fc 5443 Q .18 slow 1.0 gain .358; B5 fc 3164 Q 4.5 slow 1.0 gain
+  .089. `noise_gain` is the template multiplier (already `g/.225`, where `g` is the measured
+  final output gain for unit click, because `MODAL_GAIN*Volume` = .30*.75 = .225 at defaults).
+  `Strike` default .5 maps `clamp01(Strike)*2` to the fitted level; `Mallet Tone` scales the
+  click center frequency by `.4+1.2*p` (default 1.0). Per-voice state stores SVF coeffs
+  `click_a1/a2/a3`, `click_ic1/2`, `click_gain`, `click_slow` (no old `prev_noise*` fields).
+- **Defaults (dry/neutral for recording fidelity)**: Volume .5, Tune .5, Bright .5, Decay .5,
+  Release .72, Attack 0 (0.3 ms ramp), Strike .5, Mallet Tone .5, Shimmer .5, Tone 1.0
+  (filter bypass), Drive 0 (linear bypass), Width .5, Swing Rate .5, Swing Depth 0, Tone
+  Sweep .35, Doppler .25, Phase .25, Room 0. Swing/room remain live performance controls.
+- **Measured match vs the four recordings (defaults, velocity 1)**: mono waveform correlation
+  .990/.993/.989/.985 (C3/C4/C5/B5), L/R waveforms .973–.990, spectral cosine (0.05–1.2 s)
+  .991/.996/.994/.997, RMS ratio 1.000/1.000/.994/1.002, peak ratio .92/.99/1.15/.98,
+  attack-window RMS ratios ~0.9–1.1 and band envelopes within a few dB through 80 ms; first
+  0.1–3.5 s envelope ratios ~1.02, tail beyond 3.5 s tiny (C5/B5 model slightly longer).
+  Stereo L/R correlation new .979/.966/.992/.965 vs recording .972/.944/.973/.941.
+  CPU ~1.2% one core per voice (~19% for 32 voices), new ~1.75× old 60-mode CPU.
+- **Gyratory swing DSP** (active when `Swing Depth > 0`): per-voice `swing_ph` starts 0;
+  Swing Rate `map_log(.15..2.5 Hz)`; projection `proj=.5+.5*cos`;
+  `dir_gain=1-swing_depth*(1-proj)`; per-mode gain `1 - (1-proj)*hi_mod*TABLE_BEAM[ti]`,
+  `hi_mod=swing_depth*(.25+1.1*ToneSweep)`; stereo swirl
   `pan_sw=swing_depth*.32*sin*min(width,1)` (L*(1+pan), R*(1-pan)); Doppler
-  `dop=1+dop_amt*sin`, `dop_amt=Doppler*swing_depth*.012` (~±4 cents default), recomputing
-  mode rotation `cw/sw` every 16 samples (`w[k]*dop`); phase modulation adds
-  `pm=pm_amt*MODE_BEAM[k]*cos(swing_ph+MODE_PMOFF[k])*swing_inc` (`pm_amt=Phase*swing_depth*.35`
-  cycles). Room: stereo cross-feedback 4096-sample delay lines (base 23 ms/31 ms clamped,
-  modulated ±1.1 ms*swing_depth, one-pole damping .32, `room_mix=Room*.70`,
-  `fb=.36+.16*Room`) after SVF tone and before drive.
+  `dop=1+dop_amt*sin`, `dop_amt=Doppler*swing_depth*.012`, recomputing mode rotation `cw/sw`
+  every 16 samples (`w*dop`); phase modulation adds
+  `pm=pm_amt*TABLE_BEAM[ti]*cos(swing_ph+TABLE_PMOFF[ti])*swing_inc`
+  (`pm_amt=Phase*swing_depth*.35` cycles). Room: stereo cross-feedback 4096-sample delay
+  lines (base 23 ms/31 ms clamped, modulated ±1.1 ms*swing_depth, one-pole damping .32,
+  `room_mix=Room*.70`, `fb=.36+.16*Room`) after SVF tone and before drive.
 - **Params (18)**: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
   Shimmer, Tone, Drive, Width, Swing Rate, Swing Depth, Tone Sweep, Doppler, Phase, Room.
-  State bytes 131072 (room buffers + 32 voices). C5 dry-check spectral bands (400–800/800–1200/1200–2000/
-  2000–3000/3000–5000/5000–8000/8000–16000 Hz): attack ~[17,30,47,2,1,1,2]%; early
-  [20,7,68,1,2,1,0]; late [66,6,27,.4,0,0,0]; centroids ~1434/1380/822 Hz
-  (attack/early/late).
+  State bytes **196608** (112 modes × 32 voices × 9 f32 arrays + room delay lines + click
+  states); fits comfortably with per-voice dynamic mode loops. `tools/validate_modal.sh`
+  (modal_host + clap-validator 35/44 when installed) passes; 32-voice CPU/realtime fine.
 - **UI** (`tools/handbell_gui.m`): 3×6 compact grid (18 knobs, radius 23, row spacing 72, top
   92); formatters incl. Doppler ±cents (depends on Swing Depth), Phase ±degrees, Swing Rate
   Hz, Room %. Title "HANDBELL CHOIR" / "GYRATORY SWING SYNTHESIZER"; TEST · STRIKE C4 + click
@@ -525,8 +538,14 @@ numpy/Pillow and are optional (outputs checked in).
 - **Meter/tick**: `hx_level()` returns peak since last call (atomic exchange), decayed in UI
   `Msg.Tick` every 50 ms; first tick is armed at the end of any `on` turn (`ui.app.run` has no
   initial message).
-- `harness/harness_tests.blood` covers pure helpers; engine requires a real audio
-  device/plugin.
+- **Tests**: pure helpers (`note_name`, `is_black_key`, `base_name`, `strip_clap_suffix`,
+  `clipped`, `buf_text`, `take_text`, `fmt_pct`) live in the FFI-free `harness_logic` package
+  (`harness_logic/helpers.blood`, tests in `helpers_tests.blood`), so `blood test harness_logic`
+  needs no C toolchain, ALSA headers, or Cocoa. The `clap_harness` package itself declares the
+  `host_engine.c` FFI, so its tests would compile/link ALSA (`libasound2-dev` on Linux) and
+  Cocoa; the engine is covered by building the host (`blood build clap_harness.main`). CI's
+  `check.yml` test job installs `libasound2-dev` and runs that build; the `lint` job lists both
+  `harness` and `harness_logic`.
 
 ## App bundles, icons, mascot
 

@@ -8,6 +8,7 @@ Package {
     entry: "clap_harness.main"
     caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
     deps: [
+        Dep { name: "harness_logic" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "ui.desktop", allow_ffi: true }

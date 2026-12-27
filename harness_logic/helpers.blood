@@ -1,0 +1,62 @@
+/// Pure formatting and note-layout helpers for the CLAP Harness UI.
+namespace harness_logic
+
+priv const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+pub fn take_text(buf: [u8], n: i32) -> str {
+    if n <= 0 { return "" }
+    let len = n.to_u64()
+    let cap = buf.len()
+    let take = if len < cap { len } else { cap }
+    std.text.from_utf8_slice(buf[0..take]) ?? ""
+}
+
+pub fn buf_text(buf: [u8]) -> str {
+    let end = buf.len()
+    for i in 0..buf.len() {
+        if buf[i] == 0u8 {
+            end = i
+            break
+        }
+    }
+    if end == 0u64 { return "" }
+    std.text.from_utf8_slice(buf[0..end]) ?? ""
+}
+
+pub fn clipped(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let cut = s.floor_char_boundary(max_len)
+    let out = s[0..cut].clone()
+    out.push("..")
+    out
+}
+
+pub fn fmt_pct(x: f32) -> str {
+    std.text.fmt_f32_fixed(x * 100.0f32, 0u64)
+}
+
+pub fn is_black_key(key: i32) -> bool {
+    let pc = (key % 12i32 + 12i32) % 12i32
+    pc == 1i32 || pc == 3i32 || pc == 6i32 || pc == 8i32 || pc == 10i32
+}
+
+pub fn note_name(key: i32) -> str {
+    let k = if key < 0i32 { 0i32 } else { key }
+    let pc = (k % 12i32).to_u64()
+    let oct = (k / 12i32) - 1i32
+    "${NOTE_NAMES[pc]}${oct}"
+}
+
+pub fn base_name(path: str) -> str {
+    let start = 0u64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' { start = i + 1u64 }
+        i += 1u64
+    }
+    path[start..].clone()
+}
+
+pub fn strip_clap_suffix(name: str) -> str {
+    if name.ends_with(".clap") { name[0..(name.len() - 5u64)].clone() } else { name.clone() }
+}

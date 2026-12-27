@@ -1,0 +1,8 @@
+/// harness_logic: pure Blood helpers for the CLAP Harness (note labels, black-key layout,
+/// path/text formatting). Kept free of `ffi` so `blood test harness_logic` runs without the
+/// native host toolchain (ALSA dev headers on Linux, Cocoa/CoreAudio on macOS).
+Package {
+    name: "harness_logic"
+    src: "."
+    caps: []
+}
