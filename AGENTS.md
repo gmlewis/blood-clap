@@ -412,19 +412,28 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
 
 ## Handbell Choir plugin (tools/modal_handbell.py, tools/handbell_gui.m)
 
-- **Sound**: mellow, in-tune handbell modal synth (after harsh/out-of-tune dense-inharmonic
-  version): 14 tuned brass partials in pure just ratios — hum 0.5, prime 1, tierce 1.2 (6/5),
-  quint 1.5 (3/2), nominal 2, tuned uppers 2.5, 3, 4, 5, 6, 8, 10, 12, 16 — each with a very
-  slight split doublet = 28 modes × 8 voices. Base amps [0.40,0.86,0.48,0.32,0.58,0.45,0.36,
-  0.28,0.22,0.18,0.14,0.105,0.08,0.045], taus [5.5,4.5,3.6,2.9,2.3,1.3,1.0,0.75,0.56,0.42,
-  0.30,0.21,0.15,0.10], partner a×0.20 (main a×0.74), partner tau×0.88, split 0.00030+0.00004n,
-  shimmer_scale .35+1.30p, partner_weight .15+.50p; MODAL_GAIN .30. Rubber-clapper strike: only
-  low-passed noise (`prev_noise` one-pole mallet LP → `prev_noise_slow` one-pole α .45, mixed
-  lp2*1.35, strike tau .020 s; no high-pass click); defaults Volume .5, Tune .5, Bright .5,
-  Decay .5, Release .72, Attack .40 (~2.3 ms), Strike .32, Mallet Tone .50, Shimmer .25,
-  Tone .88 (~10.1 kHz), Drive .05, Width .5, Swing Rate .5, Swing Depth .5, Tone Sweep .45,
-  Doppler .35, Phase .35, Room .38. C4 attack bands [70,25,4,0.4]% across 80–400/400–1k/
-  1–2.5k/2.5–5k Hz, centroid ~395 Hz; peaks sit within ~1.5 cents of just ratios.
+- **Sound**: modal table fitted directly to the user-supplied C5 handbell reference
+  `~/Downloads/KeyboardPlay.net 2026-12-26.mp3` (single strike at ~2.11 s, ~5 s ring). Analysis
+  found dominant partials at 3× (1570 Hz), 1× (523 Hz), 2× (1046 Hz), a strong fast attack
+  cluster at 1.77–2.03× (937/977/1031 Hz etc. sidebands), and quiet inharmonic uppers
+  (3.77, 4.0, 4.72, 5.69, 6.0, 7.03, 8.38, 9.64, 9.87, 10.89×) plus fast-decaying bright
+  modes 11.49–28.14×; split doublets up to 18 Hz apart. Table in `build_modes()` has 30 rows:
+  `(ratio, amp, tau, split, partner_ratio, partner_phase01, partner_tau_mult)`. Frequencies
+  are base ratios only — `MODE_DETUNE` (±split/2) is applied once in `note_on`
+  (`f = f0*ratio*(1+detune*shimmer_scale)`); earlier builds double-applied split via ratio
+  too. Default Shimmer .5 gives `shimmer_scale=1.0`, `partner_weight=1.0` (exact reference
+  doublets); `partner_weight = .25+1.50p`, `shimmer_scale=.35+1.30p`. MODAL_GAIN .30.
+  Strike noise: short contact click + rubber thock (`prev_noise` mallet LP → `prev_noise_slow`
+  LP2; `prev_noise_raw` slow average α .12 gives `hp=nf-slow`; `(lp2*.45+hp*1.25)*strike`,
+  tau .010 s). Defaults: Volume .5, Tune .5, Bright .5, Decay .5, Release .72, Attack .35,
+  Strike .32, Mallet Tone .50, Shimmer .50, Tone .95, Drive .05, Width .5, Swing Rate .5,
+  Swing Depth .30, Tone Sweep .35, Doppler .25, Phase .25, Room .18. C5 dry-check bands
+  (400–800/800–1200/1200–2000/2000–3000/3000–5000/5000–8000/8000–16000 Hz): attack
+  ~[17,30,47,2,1,1,2]% vs ref [15,35,45,2,0.4,0.8,1.7]; early [20,7,68,1,2,1,0] vs
+  [21,11,65,1,1.7,0.3,0]; late [66,6,27,0.4,0,0,0] vs [64,8,28,1,0,0,0]; centroids
+  ~1434/1380/822 vs ref 1431/1374/873 (attack/early/late). With gentle default swing the C5
+  attack bands are [20.5,29.9,43.8,1.9,0.9,1.0,2.0]%, centroid 1434. Reference C5 preview
+  saved as `~/Documents/SoundMatch/handbell-c5.wav`.
 - **Gyratory swing DSP**: per-voice `swing_ph` phase starts 0 on note-on; Swing Rate =
   map_log(.15..2.5Hz) (default .5→0.61Hz); swing phase gives sw_s/sw_c; projection
   `proj=.5+.5*cos`; `dir_gain=1-swing_depth*(1-proj)` tremolo; per-mode gain

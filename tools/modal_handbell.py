@@ -22,8 +22,8 @@ PARAM_NAMES = [
     "Swing Rate", "Swing Depth", "Tone Sweep", "Doppler", "Phase", "Room",
 ]
 PARAM_DEFAULTS = [
-    0.50, 0.50, 0.50, 0.50, 0.72, 0.40, 0.32, 0.50, 0.25, 0.88, 0.05, 0.50,
-    0.50, 0.50, 0.45, 0.35, 0.35, 0.38,
+    0.50, 0.50, 0.50, 0.50, 0.72, 0.35, 0.32, 0.50, 0.50, 0.95, 0.05, 0.50,
+    0.50, 0.30, 0.35, 0.25, 0.25, 0.18,
 ]
 N_VOICES = 8
 STATE_BYTES = 65536
@@ -57,52 +57,79 @@ def array_text(vals, per_line=8):
 
 
 def build_modes():
-    # Tuned cast-brass handbell partials in pure just ratios:
-    # hum 1/2, prime 1, tierce 6/5, quint 3/2, nominal 2, then gentle tuned
-    # upper partials 5/2, 3, 4, 5, 6, 8, 10, 12, 16. A rubber clapper excites
-    # mostly the lower tuned partials; upper partials are quiet and short-lived,
-    # giving a sweet, mellow ring instead of a harsh metal clang.
-    ratios = [0.5, 1.0, 1.2, 1.5, 2.0,
-              2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0]
-    amps = [0.40, 0.86, 0.48, 0.32, 0.58,
-            0.45, 0.36, 0.28, 0.22, 0.18, 0.14, 0.105, 0.08, 0.045]
-    taus = [5.50, 4.50, 3.60, 2.90, 2.30,
-            1.30, 1.00, 0.75, 0.56, 0.42, 0.30, 0.21, 0.15, 0.10]
-    beams = [0.03, 0.06, 0.12, 0.18, 0.38,
-             0.48, 0.56, 0.64, 0.72, 0.80, 0.86, 0.90, 0.93, 0.96]
+    # Modal fit to the reference C5 handbell recording (KeyboardPlay.net 2026-12-26.mp3).
+    # Columns: ratio to C5 (523.25 Hz), main amplitude, tau (s), doublet split (fractional),
+    # partner/main amplitude ratio, partner initial phase01 (0.5 = antiphase bloom),
+    # partner tau multiplier.
+    # Dominant partials: 3x (1570 Hz), 1x (523 Hz), 2x (1046 Hz); quiet inharmonic uppers
+    # (3.77x, 4x, 4.72x, 5.69x, 6x, 7.03x, 8.38x, 9.64x, 9.87x, 10.89x) and short-lived
+    # bright upper modes up to 28x. Split doublets reproduce the recording's slow warble.
+    parts = [
+        (1.0000, 0.43, 1.85, 0.00219, 0.08, 0.15, 1.00),
+        (1.7720, 0.100, 0.08, 0.00150, 0.20, 0.30, 1.00),
+        (1.7910, 0.140, 0.09, 0.00150, 0.20, 0.30, 1.00),
+        (1.8460, 0.120, 0.08, 0.00150, 0.20, 0.30, 1.00),
+        (1.8680, 0.130, 0.08, 0.00150, 0.20, 0.30, 1.00),
+        (1.9550, 0.100, 0.08, 0.00150, 0.20, 0.30, 1.00),
+        (1.9720, 0.110, 0.08, 0.00150, 0.20, 0.30, 1.00),
+        (2.0000, 0.48, 0.55, 0.00040, 0.18, 0.50, 4.60),
+        (2.0030, 0.75, 0.12, 0.00180, 0.25, 0.30, 1.00),
+        (2.0300, 0.070, 0.08, 0.00150, 0.20, 0.30, 1.00),
+        (3.0000, 1.00, 1.15, 0.00052, 0.30, 0.38, 0.95),
+        (3.7720, 0.120, 0.16, 0.00060, 0.30, 0.20, 1.00),
+        (4.0000, 0.105, 0.50, 0.00071, 0.55, 0.10, 2.20),
+        (4.7200, 0.034, 1.80, 0.00035, 0.55, 0.30, 1.00),
+        (5.6900, 0.080, 0.95, 0.00167, 0.95, 0.35, 1.00),
+        (6.0000, 0.035, 0.85, 0.00050, 0.40, 0.20, 1.00),
+        (7.0300, 0.038, 1.00, 0.00496, 0.92, 0.50, 1.00),
+        (8.3760, 0.115, 0.55, 0.00053, 0.60, 0.45, 1.00),
+        (9.6400, 0.060, 0.35, 0.00050, 0.50, 0.20, 1.00),
+        (9.8700, 0.045, 0.70, 0.00178, 0.90, 0.40, 1.00),
+        (10.8900, 0.045, 0.40, 0.00050, 0.50, 0.20, 1.00),
+        (11.4900, 0.220, 0.050, 0.00050, 0.40, 0.10, 1.00),
+        (12.8000, 0.070, 0.22, 0.00050, 0.45, 0.20, 1.00),
+        (13.1400, 0.065, 0.22, 0.00050, 0.45, 0.20, 1.00),
+        (15.7700, 0.120, 0.12, 0.00050, 0.40, 0.20, 1.00),
+        (16.1800, 0.060, 0.12, 0.00050, 0.40, 0.20, 1.00),
+        (16.9700, 0.380, 0.080, 0.00050, 0.50, 0.10, 1.00),
+        (19.7400, 0.180, 0.080, 0.00050, 0.50, 0.10, 1.00),
+        (23.5000, 0.130, 0.065, 0.00050, 0.50, 0.10, 1.00),
+        (28.1400, 0.120, 0.060, 0.00050, 0.50, 0.10, 1.00),
+    ]
     mode_ratio, mode_oct, mode_amp, mode_tau = [], [], [], []
     mode_partner, mode_detune, mode_phase01, mode_pan, mode_beam, mode_pmoff = [], [], [], [], [], []
-    for n, (r, a, t, bm) in enumerate(zip(ratios, amps, taus, beams)):
-        # very slight doublet split: gentle shimmer, never out of tune
-        split = 0.00030 + 0.00004 * n
-        spread = 0.0 if n < 2 else 0.10 + 0.18 * min((n - 1) / 10.0, 1.0)
-        pan_a = 0.0 if n < 2 else spread * math.sin(1.6 * n + 0.4)
+    max_oct = math.log2(parts[-1][0])
+    for n, (r, a, t, split, pr, pph, pt) in enumerate(parts):
+        lr = math.log2(r)
+        bm = 0.06 + 0.94 * min(lr / max_oct, 1.0) ** 0.85
+        spread = 0.0 if r < 1.5 else 0.10 + 0.16 * min(lr / max_oct, 1.0)
+        pan_a = 0.0 if r < 1.5 else spread * math.sin(1.6 * n + 0.4)
         for pair in (0, 1):
-            ratio = r * (1.0 + (-0.5 if pair == 0 else 0.5) * split)
+            # Base ratio only; the split is applied once via MODE_DETUNE (scaled by Shimmer).
+            ratio = r
             mode_ratio.append(ratio)
             mode_oct.append(math.log2(ratio))
             mode_beam.append(bm)
             mode_pmoff.append((0.05 + 0.31 * ((n * 5 + 2) % 7) / 7.0 + (0.17 if pair else 0.0)) % 1.0)
             if pair == 0:
-                mode_amp.append(a * 0.74)
+                mode_amp.append(a)
                 mode_tau.append(t)
                 mode_partner.append(0.0)
                 mode_detune.append(-0.5 * split)
                 mode_phase01.append(0.0)
                 mode_pan.append(pan_a)
             else:
-                mode_amp.append(a * 0.20)
-                mode_tau.append(t * 0.88)
+                mode_amp.append(a * pr)
+                mode_tau.append(t * pt)
                 mode_partner.append(1.0)
                 mode_detune.append(+0.5 * split)
-                mode_phase01.append(0.015 + 0.025 * ((n * 5 + 2) % 5) / 4.0)
+                mode_phase01.append(pph)
                 mode_pan.append(-0.72 * pan_a)
     return {
         "ratio": mode_ratio, "oct": mode_oct, "amp": mode_amp, "tau": mode_tau,
         "partner": mode_partner, "detune": mode_detune, "phase01": mode_phase01,
         "pan": mode_pan, "beam": mode_beam, "pmoff": mode_pmoff,
     }
-
 
 BLOOD_TEMPLATE = r'''/// Handbell Choir: tuned cast-bell modal synthesis with gyratory ringing/swinging.
 /// Each bell's partials are amplitude/timbre-modulated by directional projection as the bell
@@ -335,9 +362,9 @@ fn Patch.from_norm(p: [f32], sr: f32) -> Patch {
         release_k: fast_exp(-dt / release_s)
         strike_level: clamp01(p[P_STRIKE]) * 0.75
         mallet_a: map_log(p[P_MALLET_TONE], 0.15, 0.85)
-        strike_k: fast_exp(-dt / 0.020)
+        strike_k: fast_exp(-dt / 0.010)
         shimmer_scale: 0.35 + 1.30 * shimmer
-        partner_weight: 0.15 + 0.50 * shimmer
+        partner_weight: 0.25 + 1.50 * shimmer
         drive_gain
         drive_comp
         svf_a1: a1
@@ -605,13 +632,16 @@ pub fn step(mut st: GongState, patch: Patch) -> (f32, f32) {
         let w = next_noise(mut ns)
         st.noise[v] = w
         let nf = ((w >> 40u32).to_f32() * (1.0 / 8388608.0)) - 1.0
-        // Rubber clapper: a soft, low-passed "thock" rather than a bright metal click.
+        // Clapper strike: short bright contact click + soft low-passed rubber thock.
         let prev = st.prev_noise[v]
         let lp = prev + patch.mallet_a * (nf - prev)
         st.prev_noise[v] = lp
         let lp2 = st.prev_noise_slow[v] + 0.45 * (lp - st.prev_noise_slow[v])
         st.prev_noise_slow[v] = lp2
-        let noise_part = lp2 * 1.35 * patch.strike_level * st.strike_env[v] * MODAL_GAIN
+        let slow = st.prev_noise_raw[v] + 0.12 * (nf - st.prev_noise_raw[v])
+        st.prev_noise_raw[v] = slow
+        let hp = nf - slow
+        let noise_part = (lp2 * 0.45 + hp * 1.25) * patch.strike_level * st.strike_env[v] * MODAL_GAIN
         let pan_sw = patch.swing_depth * 0.32 * sw_s * patch.pan_width
         let lg = 1.0 + pan_sw
         let rg = 1.0 - pan_sw

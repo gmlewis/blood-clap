@@ -212,12 +212,14 @@ ringing):
 python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
 ```
 
-- **Bell model**: 14 tuned brass-bell partials in pure just ratios — hum 0.5×, prime 1×,
-  tierce 1.2×, quint 1.5×, nominal 2×, then gentle tuned upper partials 2.5/3/4/5/6/8/10/12/16×
-  — each with a very slight split doublet (shimmer) and per-mode beam/directivity weights.
-  8-voice polyphony, velocity-sensitive brightness, pitch-dependent decay, and a soft rubber
-  clapper strike (low-passed "thock" noise, no bright metal click). The ring is consonant and
-  mellow with a warm minor-chord bell core and slow shimmer/beating.
+- **Bell model**: modal table fitted to a real C5 handbell reference recording
+  (`~/Downloads/KeyboardPlay.net 2026-12-26.mp3`): 30 partial entries × split doublets
+  = 60 modes × 8 voices. The dominant partials are 3× (1570 Hz), 1× (523 Hz) and 2× (1046 Hz),
+  with a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper partials
+  (3.77×, 4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus fast-decaying
+  11.5–28× shimmer). Each partial has a split doublet whose beating reproduces the recording's
+  warble/shimmer; the strike is a short contact click + soft "thock". At C5 the rendered
+  spectrum matches the reference's attack/early/late band balance and spectral centroid.
 - **Gyratory swing** (simulates circular motion away/up/back): directional-projection tremolo
   (`Swing Depth`), timbral brightness sweep as high partials beam differently (`Tone Sweep`),
   per-partial phase-shift/chorus modulation (`Phase`), stereo swirl panning, a very subtle
