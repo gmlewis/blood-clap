@@ -167,6 +167,8 @@ measured modes and adds:
 - 15 macro parameters: Volume, Tune, Inharmony (stretches mode ratios), Brightness (spectral
   tilt), Decay (scale decay times), Attack, Release (key-up damping), Tone (SVF low-pass),
   Resonance, Drive, Strike noise level/decay, Air noise level/decay, Width (stereo).
+  Strike/Air noise defaults are 0 (silent); when enabled, the noise is low-passed (~2.2 kHz)
+  rather than raw white hiss. Tone defaults to an 8 kHz-ish low-pass.
 - 4-voice polyphony with quietest-voice stealing, stereo modal output, and a state format
   (`MGP1` + 15 f64) compatible with CLAP state and `.clap-preset` loading.
 - Root key D2 (~73.4 Hz) plays the fitted frequencies; all notes transpose the modal bank.
@@ -307,14 +309,17 @@ harness/                 CLAP Harness app (Blood UI + C host engine)
 tests/clap_host.c        standalone CLAP host harness for generated SoundMatch plugins
 tests/modal_host.c       standalone CLAP host harness for ModalGong
 tools/
-  modal_gong.py          modal partial fitter + Blood/C CLAP plugin generator
-  modal_shim.c.in        C CLAP shim template for ModalGong
+  modal_gong.py          modal partial fitter + Blood/C/ObjC CLAP plugin generator
+  modal_shim.c.in        C CLAP shim template for ModalGong (incl. clap.gui)
+  modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
+  make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
   package_apps.sh        builds SoundMatch.app and CLAP Harness.app bundles
   build_apps.sh          builds both apps and packages them
   validate_plugin.sh     C host + clap-validator on a .clap bundle
   install_plugin.sh      copies a .clap bundle locally or scp to a host
-assets/icons/            SoundMatch.icns, CLAPHarness.icns (+ 1024px PNG previews)
+assets/icons/            SoundMatch.icns, CLAPHarness.icns, ScoreToDAW.icns (+ PNG previews)
+assets/modal_gong_hero.*  ray-traced 2x gong hero image embedded in ModalGong GUI
 vendor/clap/             official CLAP 1.2.2 headers (MIT)
 pkg/                     vendored Blood UI packages (from the blood checkout)
 testdata/                pluck.wav, bell.wav fixtures

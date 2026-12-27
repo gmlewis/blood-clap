@@ -30,7 +30,7 @@ PARAM_NAMES = [
     "Width",
 ]
 PARAM_DEFAULTS = [
-    0.5, 0.5, 0.5, 0.5, 0.5, 0.72, 0.65, 0.85, 0.12, 0.10, 0.22, 0.5, 0.14, 0.5, 0.5,
+    0.5, 0.5, 0.5, 0.5, 0.5, 0.72, 0.65, 0.80, 0.12, 0.10, 0.0, 0.5, 0.0, 0.5, 0.5,
 ]
 MODAL_GAIN = 1.2
 STATE_BYTES = 16384
@@ -588,10 +588,11 @@ pub fn step(mut st: GongState, patch: Patch) -> (f32, f32) {
         let w = next_noise(mut ns)
         st.noise[v] = w
         let nf = ((w >> 40u32).to_f32() * (1.0 / 8388608.0)) - 1.0
+        // Warm, low-passed noise (one-pole ~2.2 kHz at 48 kHz) instead of raw white hiss.
         let prev = st.prev_noise[v]
-        st.prev_noise[v] = nf
-        let hp = nf - prev
-        let noise_part = (nf * patch.strike_level * st.strike_env[v] + hp * patch.air_level * st.air_env[v]) * MODAL_GAIN
+        let lp = prev + 0.25 * (nf - prev)
+        st.prev_noise[v] = lp
+        let noise_part = (lp * patch.strike_level * st.strike_env[v] + lp * patch.air_level * st.air_env[v]) * MODAL_GAIN
         let g = st.env_amp[v] * st.rel_gain[v] * st.velocity[v]
         ml_tot += (vl + noise_part) * g
         mr_tot += (vr + noise_part) * g
@@ -710,8 +711,9 @@ cd "$(dirname "$0")"
 BLOOD='__BLOOD__'
 "$BLOOD" build modalgong_plugin --emit staticlib -o libmgplugin.a
 cc -O2 -std=c11 -Wall -Wextra -c shim.c -I'__CLAP_INC__' -o shim.o
+cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
 mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
-cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
 cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
 printf 'Built %s\\n' 'dist/__NAME__.clap'
 '''
@@ -786,6 +788,18 @@ def main():
     open(os.path.join(proj, "shim.c"), "w").write(shim)
     open(os.path.join(proj, "Info.plist"), "w").write(
         sub(PLIST_TEMPLATE, __NAME__=args.name, __ID__=args.id, __DISPLAY__=args.display))
+    # Copy the Cocoa GUI implementation and embed the ray-traced hero image.
+    shutil.copyfile(os.path.join(HERE, "modal_gui.h"), os.path.join(proj, "modal_gui.h"))
+    shutil.copyfile(os.path.join(HERE, "modal_gui.m"), os.path.join(proj, "gui.m"))
+    hero_path = os.path.join(REPO, "assets", "modal_gong_hero.jpg")
+    hero_bytes = open(hero_path, "rb").read() if os.path.exists(hero_path) else b""
+    with open(os.path.join(proj, "hero_image.h"), "w") as hf:
+        hf.write("static const unsigned char kHeroPng[] = {\n")
+        for i in range(0, len(hero_bytes), 24):
+            hf.write("  " + ",".join(str(b) for b in hero_bytes[i:i + 24]) + ",\n")
+        if not hero_bytes:
+            hf.write("  0\n")
+        hf.write("};\nstatic const unsigned long kHeroPngLen = %du;\n" % len(hero_bytes))
     blood_bin = os.environ.get("BLOOD")
     if not blood_bin:
         for cand in (os.path.expanduser("~/.local/bin/blood"),

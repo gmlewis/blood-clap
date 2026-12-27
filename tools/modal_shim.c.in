@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <clap/clap.h>
+#include "modal_gui.h"
 
 #define MG_N_PARAMS @N_PARAMS@
 #define MG_STATE_BYTES @STATE_BYTES@
@@ -30,7 +32,10 @@ typedef struct mg_plugin {
    clap_plugin_t plugin;
    const clap_host_t *host;
    double sample_rate;
-   double params[MG_N_PARAMS];
+   _Atomic double params[MG_N_PARAMS];
+   int pending_test_key;
+   int pending_test_vel;
+   mg_gui *gui;
    _Alignas(16) unsigned char state[MG_STATE_BYTES];
 } mg_plugin_t;
 
@@ -55,6 +60,16 @@ static double mg_clamp01(double v) {
    return v;
 }
 
+static inline double mg_param_get(mg_plugin_t *p, uint32_t i) {
+   return atomic_load_explicit(&p->params[i], memory_order_relaxed);
+}
+static inline void mg_param_set(mg_plugin_t *p, uint32_t i, double v) {
+   atomic_store_explicit(&p->params[i], mg_clamp01(v), memory_order_relaxed);
+}
+static void mg_params_snapshot(mg_plugin_t *p, double *out) {
+   for (uint32_t i = 0u; i < MG_N_PARAMS; i++) out[i] = mg_param_get(p, i);
+}
+
 static void mg_render_segment(mg_plugin_t *p, const clap_process_t *proc, uint32_t offset, uint32_t count) {
    if (count == 0u || proc->audio_outputs_count == 0u) return;
    clap_audio_buffer_t *out = &proc->audio_outputs[0];
@@ -67,7 +82,14 @@ static void mg_render_segment(mg_plugin_t *p, const clap_process_t *proc, uint32
    for (uint32_t ch = 2u; ch < out->channel_count; ch++) {
       if (out->data32[ch]) memset(out->data32[ch] + offset, 0, (size_t)count * sizeof(float));
    }
-   mg_set_params(p->state, p->params);
+   double snap[MG_N_PARAMS];
+   mg_params_snapshot(p, snap);
+   mg_set_params(p->state, snap);
+   int tk = __atomic_exchange_n(&p->pending_test_key, -1, __ATOMIC_RELAXED);
+   if (tk >= 0) {
+      int tv = __atomic_load_n(&p->pending_test_vel, __ATOMIC_RELAXED);
+      mg_note_on(p->state, (int32_t)tk, tv > 0 ? (double)tv / 127.0 : 1.0);
+   }
    mg_process(p->state, l, r, count);
 }
 
@@ -102,7 +124,7 @@ static clap_process_status CLAP_ABI mg_plugin_process(const clap_plugin_t *plugi
          }
          case CLAP_EVENT_PARAM_VALUE: {
             const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
-            if (e->param_id < MG_N_PARAMS) p->params[e->param_id] = mg_clamp01(e->value);
+            if (e->param_id < MG_N_PARAMS) mg_param_set(p, e->param_id, e->value);
             break;
          }
          case CLAP_EVENT_MIDI: {
@@ -134,7 +156,10 @@ static bool CLAP_ABI mg_plugin_init(const clap_plugin_t *plugin) {
 static void CLAP_ABI mg_plugin_destroy(const clap_plugin_t *plugin) {
    if (!plugin) return;
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
-   if (p) free(p);
+   if (p) {
+      if (p->gui) mg_gui_destroy(p->gui);
+      free(p);
+   }
 }
 
 static bool CLAP_ABI mg_plugin_activate(const clap_plugin_t *plugin, double sample_rate, uint32_t min_frames, uint32_t max_frames) {
@@ -144,7 +169,10 @@ static bool CLAP_ABI mg_plugin_activate(const clap_plugin_t *plugin, double samp
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
    p->sample_rate = sample_rate > 1000.0 ? sample_rate : 48000.0;
    mg_init(p->state, p->sample_rate);
-   mg_set_params(p->state, p->params);
+   double snap[MG_N_PARAMS];
+   mg_params_snapshot(p, snap);
+   mg_set_params(p->state, snap);
+   __atomic_store_n(&p->pending_test_key, -1, __ATOMIC_RELAXED);
    return true;
 }
 
@@ -241,7 +269,7 @@ static bool CLAP_ABI mg_params_get_info(const clap_plugin_t *plugin, uint32_t in
 static bool CLAP_ABI mg_params_get_value(const clap_plugin_t *plugin, clap_id id, double *out_value) {
    if (!plugin || !plugin->plugin_data || !out_value || id >= MG_N_PARAMS) return false;
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
-   *out_value = p->params[id];
+   *out_value = mg_param_get(p, id);
    return true;
 }
 
@@ -272,10 +300,12 @@ static void CLAP_ABI mg_params_flush(const clap_plugin_t *plugin, const clap_inp
       if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) continue;
       if (h->type == CLAP_EVENT_PARAM_VALUE) {
          const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
-         if (e->param_id < MG_N_PARAMS) p->params[e->param_id] = mg_clamp01(e->value);
+         if (e->param_id < MG_N_PARAMS) mg_param_set(p, e->param_id, e->value);
       }
    }
-   mg_set_params(p->state, p->params);
+   double snap[MG_N_PARAMS];
+   mg_params_snapshot(p, snap);
+   mg_set_params(p->state, snap);
 }
 
 static const clap_plugin_params_t mg_params = {
@@ -317,7 +347,9 @@ static bool CLAP_ABI mg_state_save(const clap_plugin_t *plugin, const clap_ostre
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
    static const char magic[4] = { 'M', 'G', 'P', '1' };
    if (!mg_write_all(stream, magic, 4u)) return false;
-   return mg_write_all(stream, p->params, sizeof(p->params));
+   double snap[MG_N_PARAMS];
+   mg_params_snapshot(p, snap);
+   return mg_write_all(stream, snap, sizeof(snap));
 }
 
 static bool CLAP_ABI mg_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
@@ -329,8 +361,10 @@ static bool CLAP_ABI mg_state_load(const clap_plugin_t *plugin, const clap_istre
    if (magic[0] != 'M' || magic[1] != 'G' || magic[2] != 'P' || magic[3] != '1') return false;
    double values[MG_N_PARAMS];
    if (!mg_read_all(stream, values, sizeof(values))) return false;
-   for (uint32_t i = 0u; i < MG_N_PARAMS; i++) p->params[i] = mg_clamp01(values[i]);
-   mg_set_params(p->state, p->params);
+   for (uint32_t i = 0u; i < MG_N_PARAMS; i++) mg_param_set(p, i, values[i]);
+   double snap[MG_N_PARAMS];
+   mg_params_snapshot(p, snap);
+   mg_set_params(p->state, snap);
    if (p->host && p->host->get_extension) {
       const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
       if (hp && hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
@@ -354,8 +388,10 @@ static bool CLAP_ABI mg_preset_from_location(const clap_plugin_t *plugin, uint32
    if (got == 4u && magic[0] == 'M' && magic[1] == 'G' && magic[2] == 'P' && magic[3] == '1') {
       double values[MG_N_PARAMS];
       if (fread(values, sizeof(double), MG_N_PARAMS, f) == MG_N_PARAMS) {
-         for (uint32_t i = 0u; i < MG_N_PARAMS; i++) p->params[i] = mg_clamp01(values[i]);
-         mg_set_params(p->state, p->params);
+         for (uint32_t i = 0u; i < MG_N_PARAMS; i++) mg_param_set(p, i, values[i]);
+         double snap[MG_N_PARAMS];
+         mg_params_snapshot(p, snap);
+         mg_set_params(p->state, snap);
          if (p->host && p->host->get_extension) {
             const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
             if (hp && hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
@@ -375,6 +411,156 @@ static const clap_plugin_preset_load_t mg_preset_load = {
    mg_preset_from_location,
 };
 
+/* ---- clap.gui ---- */
+static void mg_notify_host_params(mg_plugin_t *p) {
+   if (!p->host) return;
+   if (p->host->get_extension) {
+      const clap_host_params_t *hp = (const clap_host_params_t *)p->host->get_extension(p->host, CLAP_EXT_PARAMS);
+      if (hp) {
+         if (hp->rescan) hp->rescan(p->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+         if (hp->request_flush) hp->request_flush(p->host);
+      }
+   }
+   if (p->host->request_process) p->host->request_process(p->host);
+}
+static void mg_gui_get_params_cb(void *ctx, double *out) {
+   mg_params_snapshot((mg_plugin_t *)ctx, out);
+}
+static void mg_gui_set_param_cb(void *ctx, uint32_t idx, double v) {
+   mg_plugin_t *p = (mg_plugin_t *)ctx;
+   if (idx >= MG_N_PARAMS) return;
+   mg_param_set(p, idx, v);
+   mg_notify_host_params(p);
+}
+static void mg_gui_test_cb(void *ctx, int32_t key, double velocity) {
+   mg_plugin_t *p = (mg_plugin_t *)ctx;
+   int vel = (int)(velocity * 127.0 + 0.5);
+   if (vel < 1) vel = 127;
+   if (vel > 127) vel = 127;
+   __atomic_store_n(&p->pending_test_vel, vel, __ATOMIC_RELAXED);
+   __atomic_store_n(&p->pending_test_key, key, __ATOMIC_RELAXED);
+   if (p->host && p->host->request_process) p->host->request_process(p->host);
+}
+static void mg_gui_closed_cb(void *ctx) {
+   mg_plugin_t *p = (mg_plugin_t *)ctx;
+   if (p->host && p->host->get_extension) {
+      const clap_host_gui_t *hg = (const clap_host_gui_t *)p->host->get_extension(p->host, CLAP_EXT_GUI);
+      if (hg && hg->closed) hg->closed(p->host, false);
+   }
+}
+static bool CLAP_ABI mg_pgui_is_api_supported(const clap_plugin_t *plugin, const char *api, bool is_floating) {
+   (void)plugin; (void)is_floating;
+   return api && strcmp(api, CLAP_WINDOW_API_COCOA) == 0;
+}
+static bool CLAP_ABI mg_pgui_get_preferred_api(const clap_plugin_t *plugin, const char **api, bool *is_floating) {
+   (void)plugin;
+   if (api) *api = CLAP_WINDOW_API_COCOA;
+   if (is_floating) *is_floating = false;
+   return true;
+}
+static bool CLAP_ABI mg_pgui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
+   (void)is_floating;
+   if (!plugin || !plugin->plugin_data) return false;
+   if (!api || strcmp(api, CLAP_WINDOW_API_COCOA) != 0) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (p->gui) return true;
+   mg_gui_callbacks cb;
+   memset(&cb, 0, sizeof(cb));
+   cb.ctx = p;
+   cb.n_params = MG_N_PARAMS;
+   cb.names = mg_param_names;
+   cb.defaults = mg_param_defaults;
+   cb.get_params = mg_gui_get_params_cb;
+   cb.set_param = mg_gui_set_param_cb;
+   cb.test_note = mg_gui_test_cb;
+   cb.closed = mg_gui_closed_cb;
+   cb.title = mg_desc.name;
+   p->gui = mg_gui_create(&cb);
+   return p->gui != NULL;
+}
+static void CLAP_ABI mg_pgui_destroy(const clap_plugin_t *plugin) {
+   if (!plugin || !plugin->plugin_data) return;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (p->gui) {
+      mg_gui_destroy(p->gui);
+      p->gui = NULL;
+   }
+}
+static bool CLAP_ABI mg_pgui_set_scale(const clap_plugin_t *plugin, double scale) {
+   (void)plugin; (void)scale;
+   return false;
+}
+static bool CLAP_ABI mg_pgui_get_size(const clap_plugin_t *plugin, uint32_t *width, uint32_t *height) {
+   (void)plugin;
+   mg_gui_get_size(width, height);
+   return true;
+}
+static bool CLAP_ABI mg_pgui_can_resize(const clap_plugin_t *plugin) {
+   (void)plugin;
+   return false;
+}
+static bool CLAP_ABI mg_pgui_get_resize_hints(const clap_plugin_t *plugin, clap_gui_resize_hints_t *hints) {
+   (void)plugin;
+   if (hints) memset(hints, 0, sizeof(*hints));
+   return true;
+}
+static bool CLAP_ABI mg_pgui_adjust_size(const clap_plugin_t *plugin, uint32_t *width, uint32_t *height) {
+   (void)plugin;
+   if (width) *width = MG_GUI_WIDTH;
+   if (height) *height = MG_GUI_HEIGHT;
+   return true;
+}
+static bool CLAP_ABI mg_pgui_set_size(const clap_plugin_t *plugin, uint32_t width, uint32_t height) {
+   (void)plugin;
+   return width == MG_GUI_WIDTH && height == MG_GUI_HEIGHT;
+}
+static bool CLAP_ABI mg_pgui_set_parent(const clap_plugin_t *plugin, const clap_window_t *window) {
+   if (!plugin || !plugin->plugin_data || !window || !window->api) return false;
+   if (strcmp(window->api, CLAP_WINDOW_API_COCOA) != 0) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (!p->gui) return false;
+   return mg_gui_set_parent(p->gui, window->cocoa);
+}
+static bool CLAP_ABI mg_pgui_set_transient(const clap_plugin_t *plugin, const clap_window_t *window) {
+   if (!plugin || !plugin->plugin_data || !window || !window->api) return false;
+   if (strcmp(window->api, CLAP_WINDOW_API_COCOA) != 0) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (!p->gui) return false;
+   return mg_gui_set_transient(p->gui, window->cocoa);
+}
+static void CLAP_ABI mg_pgui_suggest_title(const clap_plugin_t *plugin, const char *title) {
+   if (!plugin || !plugin->plugin_data) return;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   if (p->gui) mg_gui_suggest_title(p->gui, title);
+}
+static bool CLAP_ABI mg_pgui_show(const clap_plugin_t *plugin) {
+   if (!plugin || !plugin->plugin_data) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   return p->gui && mg_gui_show(p->gui);
+}
+static bool CLAP_ABI mg_pgui_hide(const clap_plugin_t *plugin) {
+   if (!plugin || !plugin->plugin_data) return false;
+   mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
+   return p->gui && mg_gui_hide(p->gui);
+}
+static const clap_plugin_gui_t mg_gui_ext = {
+   mg_pgui_is_api_supported,
+   mg_pgui_get_preferred_api,
+   mg_pgui_create,
+   mg_pgui_destroy,
+   mg_pgui_set_scale,
+   mg_pgui_get_size,
+   mg_pgui_can_resize,
+   mg_pgui_get_resize_hints,
+   mg_pgui_adjust_size,
+   mg_pgui_set_size,
+   mg_pgui_set_parent,
+   mg_pgui_set_transient,
+   mg_pgui_suggest_title,
+   mg_pgui_show,
+   mg_pgui_hide,
+};
+
 static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin, const char *id) {
    (void)plugin;
    if (!id) return NULL;
@@ -384,6 +570,7 @@ static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin,
    if (strcmp(id, CLAP_EXT_STATE) == 0) return &mg_state;
    if (strcmp(id, CLAP_EXT_PRESET_LOAD) == 0) return &mg_preset_load;
    if (strcmp(id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &mg_preset_load;
+   if (strcmp(id, CLAP_EXT_GUI) == 0) return &mg_gui_ext;
    return NULL;
 }
 
@@ -405,7 +592,10 @@ static const clap_plugin_t *CLAP_ABI mg_create_plugin(const clap_plugin_factory_
    if (!p) return NULL;
    p->host = host;
    p->sample_rate = 48000.0;
-   memcpy(p->params, mg_param_defaults, sizeof(p->params));
+   for (uint32_t i = 0u; i < MG_N_PARAMS; i++) mg_param_set(p, i, mg_param_defaults[i]);
+   p->pending_test_key = -1;
+   p->pending_test_vel = 127;
+   p->gui = NULL;
    p->plugin.desc = &mg_desc;
    p->plugin.plugin_data = p;
    p->plugin.init = mg_plugin_init;

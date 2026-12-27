@@ -71,6 +71,11 @@ static const clap_plugin_params_t *g_params_ext = NULL;
 static const clap_plugin_state_t *g_state_ext = NULL;
 static const clap_plugin_latency_t *g_latency_ext = NULL;
 static const clap_plugin_tail_t *g_tail_ext = NULL;
+static const clap_plugin_gui_t *g_gui_ext = NULL;
+static bool g_gui_created = false;
+static bool g_gui_visible = false;
+static atomic_int g_gui_show_requested = 0;
+static atomic_int g_gui_hide_requested = 0;
 static bool g_use_midi_notes = false;
 static bool g_note_input = false;
 static uint32_t g_in_port_count = 0u;
@@ -235,6 +240,40 @@ static const clap_host_thread_check_t g_host_thread_check = {
    host_thread_is_audio,
 };
 
+static void CLAP_ABI host_gui_resize_hints_changed(const clap_host_t *host) {
+   (void)host;
+}
+static bool CLAP_ABI host_gui_request_resize(const clap_host_t *host, uint32_t width, uint32_t height) {
+   (void)host; (void)width; (void)height;
+   return false;
+}
+static bool CLAP_ABI host_gui_request_show(const clap_host_t *host) {
+   (void)host;
+   atomic_store(&g_gui_show_requested, 1);
+   return true;
+}
+static bool CLAP_ABI host_gui_request_hide(const clap_host_t *host) {
+   (void)host;
+   atomic_store(&g_gui_hide_requested, 1);
+   return true;
+}
+static void CLAP_ABI host_gui_closed(const clap_host_t *host, bool was_destroyed) {
+   (void)host;
+   if (was_destroyed) {
+      g_gui_created = false;
+      g_gui_visible = false;
+   } else {
+      g_gui_visible = false;
+   }
+}
+static const clap_host_gui_t g_host_gui = {
+   host_gui_resize_hints_changed,
+   host_gui_request_resize,
+   host_gui_request_show,
+   host_gui_request_hide,
+   host_gui_closed,
+};
+
 static const void *CLAP_ABI host_get_extension(const clap_host_t *host, const char *id) {
    (void)host;
    if (!id) return NULL;
@@ -245,6 +284,7 @@ static const void *CLAP_ABI host_get_extension(const clap_host_t *host, const ch
    if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &g_host_note_ports;
    if (strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &g_host_audio_ports;
    if (strcmp(id, CLAP_EXT_THREAD_CHECK) == 0) return &g_host_thread_check;
+   if (strcmp(id, CLAP_EXT_GUI) == 0) return &g_host_gui;
    return NULL;
 }
 
@@ -546,6 +586,10 @@ static void close_instance(void) {
       g_processing = false;
       if (g_active) g_plugin->deactivate(g_plugin);
       g_active = false;
+      if (g_gui_created && g_gui_ext && g_gui_ext->destroy) g_gui_ext->destroy(g_plugin);
+      g_gui_created = false;
+      g_gui_visible = false;
+      g_gui_ext = NULL;
       g_plugin->destroy(g_plugin);
       g_plugin = NULL;
    }
@@ -557,6 +601,11 @@ static void close_instance(void) {
    g_state_ext = NULL;
    g_latency_ext = NULL;
    g_tail_ext = NULL;
+   g_gui_ext = NULL;
+   g_gui_created = false;
+   g_gui_visible = false;
+   atomic_store(&g_gui_show_requested, 0);
+   atomic_store(&g_gui_hide_requested, 0);
    g_in_port_count = 0u;
    g_out_port_count = 0u;
    g_param_count = 0u;
@@ -725,6 +774,9 @@ int hx_open(int index, double sample_rate, uint8_t *err, size_t err_cap) {
    g_state_ext = (const clap_plugin_state_t *)plugin->get_extension(plugin, CLAP_EXT_STATE);
    g_latency_ext = (const clap_plugin_latency_t *)plugin->get_extension(plugin, CLAP_EXT_LATENCY);
    g_tail_ext = (const clap_plugin_tail_t *)plugin->get_extension(plugin, CLAP_EXT_TAIL);
+   g_gui_ext = (const clap_plugin_gui_t *)plugin->get_extension(plugin, CLAP_EXT_GUI);
+   g_gui_created = false;
+   g_gui_visible = false;
 
    if (g_audio_ports_ext) {
       uint32_t ni = g_audio_ports_ext->count(plugin, true);
@@ -866,6 +918,37 @@ int hx_audio_running(void) { return g_aq_running ? 1 : 0; }
 int hx_audio_start(void) { return audio_start_internal() == 0 ? 0 : -1; }
 void hx_audio_stop(void) { audio_stop_internal(); }
 
+int hx_gui_supported(void) {
+   if (!g_plugin || !g_gui_ext || !g_gui_ext->is_api_supported) return 0;
+   bool flt = g_gui_ext->is_api_supported(g_plugin, CLAP_WINDOW_API_COCOA, true);
+   bool emb = g_gui_ext->is_api_supported(g_plugin, CLAP_WINDOW_API_COCOA, false);
+   return (flt || emb) ? 1 : 0;
+}
+int hx_gui_shown(void) { return g_gui_visible ? 1 : 0; }
+int hx_gui_toggle(void) {
+   if (!g_plugin || !g_gui_ext) return -1;
+   if (!g_gui_created) {
+      bool use_floating = g_gui_ext->is_api_supported && g_gui_ext->is_api_supported(g_plugin, CLAP_WINDOW_API_COCOA, true);
+      if (!use_floating) return -2; /* embedded-only GUI needs a host window; use Bitwig for that */
+      if (!g_gui_ext->create || !g_gui_ext->create(g_plugin, CLAP_WINDOW_API_COCOA, true)) return -3;
+      g_gui_created = true;
+      g_gui_visible = false;
+      if (g_gui_ext->suggest_title && g_plugin->desc && g_plugin->desc->name) {
+         g_gui_ext->suggest_title(g_plugin, g_plugin->desc->name);
+      }
+   }
+   if (g_gui_visible) {
+      if (g_gui_ext->hide) g_gui_ext->hide(g_plugin);
+      g_gui_visible = false;
+      return 0;
+   }
+   if (g_gui_ext->show && g_gui_ext->show(g_plugin)) {
+      g_gui_visible = true;
+      return 1;
+   }
+   return -4;
+}
+
 void hx_set_volume(double gain) {
    double g = clamp_d(gain, 0.0, 2.0);
    atomic_store(&g_volume, (float)g);
@@ -989,6 +1072,17 @@ void hx_set_input_tone(int on) {
 }
 
 void hx_poll(void) {
+   if (atomic_exchange(&g_gui_show_requested, 0)) {
+      if (g_plugin && g_gui_ext && g_gui_created && g_gui_ext->show && !g_gui_visible) {
+         if (g_gui_ext->show(g_plugin)) g_gui_visible = true;
+      }
+   }
+   if (atomic_exchange(&g_gui_hide_requested, 0)) {
+      if (g_plugin && g_gui_ext && g_gui_created && g_gui_ext->hide && g_gui_visible) {
+         g_gui_ext->hide(g_plugin);
+         g_gui_visible = false;
+      }
+   }
    if (atomic_exchange(&g_callback_requested, 0)) {
       pthread_mutex_lock(&g_plugin_lock);
       if (g_plugin && g_plugin->on_main_thread) g_plugin->on_main_thread(g_plugin);
