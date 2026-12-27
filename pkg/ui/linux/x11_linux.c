@@ -1145,14 +1145,33 @@ static bool x11_create_window(LinuxShell *s, xcb_screen_t *scr, uint32_t events,
     float es = effective_scale(s);
     uint16_t pw = x11_window_dim_px(s->w_pt, es, 1u);
     uint16_t ph = x11_window_dim_px(s->h_pt, es, 1u);
+    // Optional X11 child-window embedding (used by the Linux CLAP plugin GUI helper):
+    // BLOOD_UI_X11_PARENT=<parent XID> creates this window inside the host's window instead
+    // of as a top-level window, and advertises XEmbed info for hosts such as Bitwig Studio.
+    xcb_window_t parent = scr->root;
+    const char *parent_env = getenv("BLOOD_UI_X11_PARENT");
+    bool embedded = false;
+    if (parent_env && parent_env[0]) {
+        char *end = NULL;
+        unsigned long long pv = strtoull(parent_env, &end, 0);
+        if (end != parent_env && pv != 0uLL) {
+            parent = (xcb_window_t)pv;
+            embedded = true;
+        }
+    }
     xcb_window_t win = xcb_generate_id(s->xcb);
     xcb_generic_error_t *err = xcb_request_check(s->xcb, xcb_create_window_aux_checked(
-        s->xcb, argb ? 32 : XCB_COPY_FROM_PARENT, win, scr->root, 0, 0, pw, ph,
+        s->xcb, argb ? 32 : XCB_COPY_FROM_PARENT, win, parent, 0, 0, pw, ph,
         0, XCB_WINDOW_CLASS_INPUT_OUTPUT, argb ? argb : scr->root_visual, mask, &attrs));
     if (err || xcb_connection_has_error(s->xcb)) {
         free(err);
         if (attrs.colormap) xcb_free_colormap(s->xcb, attrs.colormap);
         return false;
+    }
+    if (embedded) {
+        xcb_atom_t xembed_info = intern(s->xcb, "_XEMBED_INFO");
+        uint32_t info[2] = { 0u, 0u }; /* XEMBED_VERSION 0, flags 0 */
+        xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, win, xembed_info, xembed_info, 32, 2, info);
     }
     s->xwin = win;
     s->x11_argb_colormap = attrs.colormap;

@@ -20,6 +20,8 @@ import shutil
 import subprocess
 import sys
 
+import modal_linux_gui
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 
@@ -676,9 +678,17 @@ if [ "$UNAME" = "Darwin" ]; then
   cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
   cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
 elif [ "$UNAME" = "Linux" ]; then
-  cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
   mkdir -p dist
-  cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+  if [ -x gui_helper ] && [ -f modal_gui_linux.c ] && [ -f hero.rgba ]; then
+    cc -O2 -std=c11 -Wall -Wextra -fPIC -c shim.c -I"$CLAP_INC" -o shim.o
+    cc -O2 -std=c11 -Wall -Wextra -fPIC -c modal_gui_linux.c -I. -I"$CLAP_INC" -o modal_gui_linux.o
+    cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o modal_gui_linux.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+    cp gui_helper 'dist/__NAME__-gui'
+    cp hero.rgba 'dist/__NAME__.rgba'
+  else
+    cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+    cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+  fi
 else
   echo "Unsupported platform: $UNAME" >&2
   exit 1
@@ -697,9 +707,6 @@ def main():
     ap.add_argument("--no-gui", action="store_true")
     args = ap.parse_args()
     on_linux = sys.platform.startswith("linux")
-    no_gui = args.no_gui or on_linux
-    if on_linux and not args.no_gui:
-        print("Linux: Cocoa GUI is macOS-only; building a headless plugin")
 
     modes = build_modes()
     n_modes = len(modes["ratio"])
@@ -760,18 +767,19 @@ def main():
     open(os.path.join(proj, "Info.plist"), "w").write(
         sub(PLIST_TEMPLATE, __NAME__=args.name, __ID__=args.id, __DISPLAY__=args.display))
     open(os.path.join(proj, "modes.json"), "w").write(json.dumps(modes, indent=1))
-    if not no_gui:
+    if not args.no_gui:
         shutil.copyfile(os.path.join(HERE, "modal_gui.h"), os.path.join(proj, "modal_gui.h"))
-        shutil.copyfile(os.path.join(HERE, "chimes_gui.m"), os.path.join(proj, "gui.m"))
-        hero_path = os.path.join(REPO, "assets", "chimes_hero.jpg")
-        hero_bytes = open(hero_path, "rb").read() if os.path.exists(hero_path) else b""
-        with open(os.path.join(proj, "hero_image.h"), "w") as hf:
-            hf.write("static const unsigned char kHeroPng[] = {\n")
-            for i in range(0, len(hero_bytes), 24):
-                hf.write("  " + ",".join(str(b) for b in hero_bytes[i:i + 24]) + ",\n")
-            if not hero_bytes:
-                hf.write("  0\n")
-            hf.write("};\nstatic const unsigned long kHeroPngLen = %du;\n" % len(hero_bytes))
+        if not on_linux:
+            shutil.copyfile(os.path.join(HERE, "chimes_gui.m"), os.path.join(proj, "gui.m"))
+            hero_path = os.path.join(REPO, "assets", "chimes_hero.jpg")
+            hero_bytes = open(hero_path, "rb").read() if os.path.exists(hero_path) else b""
+            with open(os.path.join(proj, "hero_image.h"), "w") as hf:
+                hf.write("static const unsigned char kHeroPng[] = {\n")
+                for i in range(0, len(hero_bytes), 24):
+                    hf.write("  " + ",".join(str(b) for b in hero_bytes[i:i + 24]) + ",\n")
+                if not hero_bytes:
+                    hf.write("  0\n")
+                hf.write("};\nstatic const unsigned long kHeroPngLen = %du;\n" % len(hero_bytes))
     blood_bin = os.environ.get("BLOOD")
     if not blood_bin:
         for cand in (os.path.expanduser("~/.local/bin/blood"),
@@ -783,6 +791,13 @@ def main():
         blood_bin = shutil.which("blood") or "blood"
     clap_inc = os.environ.get("SOUNDMATCH_CLAP_INCLUDE",
                               os.path.join(REPO, "vendor", "clap", "include"))
+    linux_gui = False
+    if on_linux and not args.no_gui:
+        linux_gui = modal_linux_gui.prepare_linux_gui(
+            proj, os.path.join(REPO, "assets", "chimes_hero.rgba"), blood_bin)
+        if linux_gui:
+            print("Linux GUI: Blood pkg/ui helper staged (gui_helper + hero.rgba)")
+    no_gui = args.no_gui or (on_linux and not linux_gui)
     build_tpl = BUILD_TEMPLATE if no_gui else BUILD_TEMPLATE_GUI
     build_sh = sub(build_tpl, __BLOOD__=blood_bin, __CLAP_INC__=clap_inc, __NAME__=args.name)
     bp = os.path.join(proj, "build.sh")

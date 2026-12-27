@@ -455,20 +455,35 @@ static void mg_gui_closed_cb(void *ctx) {
       if (hg && hg->closed) hg->closed(p->host, false);
    }
 }
+static bool mg_pgui_api_ok(const char *api, bool is_floating) {
+   if (!api) return false;
+#if defined(__APPLE__)
+   (void)is_floating;
+   return strcmp(api, CLAP_WINDOW_API_COCOA) == 0;
+#else
+   if (strcmp(api, CLAP_WINDOW_API_X11) == 0) return true;
+   /* Wayland has no embedding; only the floating-window mode can be hosted there. */
+   if (strcmp(api, CLAP_WINDOW_API_WAYLAND) == 0 && is_floating) return true;
+   return false;
+#endif
+}
 static bool CLAP_ABI mg_pgui_is_api_supported(const clap_plugin_t *plugin, const char *api, bool is_floating) {
-   (void)plugin; (void)is_floating;
-   return api && strcmp(api, CLAP_WINDOW_API_COCOA) == 0;
+   (void)plugin;
+   return mg_pgui_api_ok(api, is_floating);
 }
 static bool CLAP_ABI mg_pgui_get_preferred_api(const clap_plugin_t *plugin, const char **api, bool *is_floating) {
    (void)plugin;
+#if defined(__APPLE__)
    if (api) *api = CLAP_WINDOW_API_COCOA;
+#else
+   if (api) *api = CLAP_WINDOW_API_X11;
+#endif
    if (is_floating) *is_floating = false;
    return true;
 }
 static bool CLAP_ABI mg_pgui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
-   (void)is_floating;
    if (!plugin || !plugin->plugin_data) return false;
-   if (!api || strcmp(api, CLAP_WINDOW_API_COCOA) != 0) return false;
+   if (!mg_pgui_api_ok(api, is_floating)) return false;
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
    if (p->gui) return true;
    mg_gui_callbacks cb;
@@ -523,17 +538,27 @@ static bool CLAP_ABI mg_pgui_set_size(const clap_plugin_t *plugin, uint32_t widt
 }
 static bool CLAP_ABI mg_pgui_set_parent(const clap_plugin_t *plugin, const clap_window_t *window) {
    if (!plugin || !plugin->plugin_data || !window || !window->api) return false;
-   if (strcmp(window->api, CLAP_WINDOW_API_COCOA) != 0) return false;
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
    if (!p->gui) return false;
+#if defined(__APPLE__)
+   if (strcmp(window->api, CLAP_WINDOW_API_COCOA) != 0) return false;
    return mg_gui_set_parent(p->gui, window->cocoa);
+#else
+   if (strcmp(window->api, CLAP_WINDOW_API_X11) != 0) return false;
+   return mg_gui_set_parent(p->gui, (void *)(uintptr_t)window->x11);
+#endif
 }
 static bool CLAP_ABI mg_pgui_set_transient(const clap_plugin_t *plugin, const clap_window_t *window) {
    if (!plugin || !plugin->plugin_data || !window || !window->api) return false;
-   if (strcmp(window->api, CLAP_WINDOW_API_COCOA) != 0) return false;
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
    if (!p->gui) return false;
+#if defined(__APPLE__)
+   if (strcmp(window->api, CLAP_WINDOW_API_COCOA) != 0) return false;
    return mg_gui_set_transient(p->gui, window->cocoa);
+#else
+   (void)window;
+   return true;
+#endif
 }
 static void CLAP_ABI mg_pgui_suggest_title(const clap_plugin_t *plugin, const char *title) {
    if (!plugin || !plugin->plugin_data) return;

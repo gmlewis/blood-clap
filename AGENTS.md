@@ -674,3 +674,50 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   and were not GUI-run on Linux. `~/.clap` already exists on the remote box (Dexed, u-he).
 - **README updated**: platform support table, Linux requirements/headless plugin builds,
   ffmpeg/pw-play/ffplay fallbacks, validate_modal.sh/install paths, Blood 0.0.24/0.0.25 noted.
+
+## Linux Blood pkg/ui plugin GUI (modal Gong/Chimes/Handbell)
+
+- **Architecture**: Linux modal CLAP GUI is a Blood `pkg/ui` helper executable
+  (`modal_gui_linux/main.blood`, new workspace member `modal_gui_linux`) launched by the plugin
+  C shim (`tools/modal_gui_linux.c`). It is not linked into the plugin; the plugin finds the
+  sibling `<Name>-gui` and `<Name>.rgba` next to `<Name>.clap` via `dladdr`. The shim's `clap.gui`
+  backend (`mg_pgui_*` in `modal_shim.c.in`, now API-aware for Cocoa on Apple vs X11/Wayland on
+  Linux) passes the host's X11 parent XID to the helper via `BLOOD_UI_X11_PARENT`; patched
+  `pkg/ui/linux/x11_linux.c` creates the window as a child of that XID and sets `_XEMBED_INFO`
+  (XEmbed), or opens a normal floating window when unset. Wayland plugin GUI is floating-only.
+- **pkg/ui patches**: `x11_linux.c` parses `BLOOD_UI_X11_PARENT=<XID>` in `x11_create_window`
+  and sets `_XEMBED_INFO`; `pkg/ui/linux/shaders_wgsl.h` keeps C23 `#embed` for Clang 19+ but
+  includes checked-in `shaders_wgsl_fallback.inc` (comma-separated bytes + 0) for Clang 18
+  (remote clang is 18.1.3, so this was required to build wgpu_linux.c; verified against wgpu
+  native v29.0.1.1 Linux release in `~/.local/wgpu-native` with `BLOOD_CC=~/.local/bin/wgpu-cc`).
+- **Helper UI** (`modal_gui_linux/main.blood`): reads `MODAL_GUI_NPARAMS` (14 chimes/15 gong/
+  18 handbell), `MODAL_GUI_DIR`, optional `MODAL_GUI_HERO` raw 1040×660 RGBA; custom Runner loop
+  uploads the hero via `ui.WindowHost.image` on `Runner.window_handle`, draws 3-column knob grid
+  (custom `paint_knob` canvas) with Cocoa-equivalent value formatters, artwork click + TEST
+  button (D2 for gong, C4 otherwise), poll `state.txt` every 50 ms. Layout ~matches Cocoa
+  1040×660 (left hero/title, right 448×592 panel, squircle dark panel, gold accent).
+- **IPC**: shim poller pthread reads `${dir}/event.txt` (`<seq> P <idx> <val>` or
+  `<seq> T <key> <vel>`) → `set_param`/`test_note` callbacks + host rescan/flush/request_process;
+  writes `${dir}/state.txt` (`ack_seq\n<space floats>`) so host automation/state loads update the
+  helper; helper tracks pending_seq and only applies state when ack >= pending. Hide kills the
+  helper (respawn on next show); destroy stops poller/helper and removes temp dir; unexpected
+  helper exit calls `closed` callback.
+- **Generators**: `tools/modal_linux_gui.py:prepare_linux_gui` builds
+  `modal_gui_linux.main` (auto-detects `~/.local/bin/wgpu-cc` if `BLOOD_CC` unset) into
+  `<proj>/gui_helper`, copies `hero.rgba` (from checked-in `assets/*_hero.rgba`, generated from
+  jpg with Pillow) and `tools/modal_gui_linux.c`. On Linux without `--no-gui` it stages those;
+  BUILD_TEMPLATE_GUI Linux branch links shim+modal_gui_linux.o without `-DMG_NO_GUI` and copies
+  `dist/<Name>-gui` + `<Name>.rgba`; if helper build fails or --no-gui it falls back to the
+  headless shim. Mac branch unchanged. `modal_gong.py` also gained `--no-gui`.
+- **Install/validate**: `tools/install_plugin.sh` Linux copies `.clap` plus sibling `-gui` and
+  `.rgba` into `~/.clap`. `tools/validate_modal_gui.sh` compiles `tests/gui_host_linux.c`
+  (`-lX11 -lm -ldl`) and under `xvfb-run` creates a parent X11 window, calls
+  `create/get_size/set_parent/show`, optionally xdotool-clicks Volume at (640,55), checks param
+  IPC/host callbacks, hide/show/destroy. Verified on remote: `ALL CHECKS PASSED`, screenshots
+  look like the Cocoa GUI for all 3 plugins; host param 0 changed 0.5→0.611111 with rescans=1,
+  flush=1, proc=1; `modal_host` + `clap-validator` (35/44 0 failed) pass on Linux GUI plugins.
+- **Linux GUI prerequisites (remote)**: wgpu-native v29.0.1.1 unpacked at
+  `~/.local/wgpu-native/{include,lib}`; wrapper `~/.local/bin/wgpu-cc` executes
+  `clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"`;
+  raw hero assets `assets/*_hero.rgba` (2.7 MB each; 1040×660 RGBA); runtime needs Vulkan ICD
+  (lvp_icd.json present on remote) and libwgpu_native.so via rpath/LD_LIBRARY_PATH.

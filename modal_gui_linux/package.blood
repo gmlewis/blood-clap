@@ -1,0 +1,15 @@
+/// modal_gui_linux: Blood pkg/ui helper window for the Linux CLAP modal plugin GUIs.
+/// Launched by the plugin's C GUI shim as a sibling executable; the patched pkg/ui Linux
+/// X11 host creates its window as an XEmbed child of BLOOD_UI_X11_PARENT (Bitwig) or as a
+/// floating window when unset. Params/events sync through files in MODAL_GUI_DIR.
+Package {
+    name: "modal_gui_linux"
+    src: "."
+    entry: "modal_gui_linux.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+    ]
+}

@@ -313,19 +313,21 @@ buttons instead.
 |---|---|---|
 | SoundMatch.app, CLAP Harness.app, ScoreToDAW.app | Supported and tested | Blood sources build, but the `pkg/ui` Linux renderer needs wgpu-native v29 headers/libraries (not bundled); the desktop apps are not supported out of the box on Linux |
 | SoundMatch-exported `.clap` plugins | Supported (`<Name>.clap/Contents/MacOS/<Name>` bundle directory) | Supported (`dist/<Name>.clap` shared object file) |
-| Modal Gong / Orchestral Chimes / Handbell Choir | Supported (Cocoa GUI, or headless with `--no-gui`) | Supported headless (`dist/<Name>.clap` shared object; the generators skip the Cocoa GUI automatically) |
+| Modal Gong / Orchestral Chimes / Handbell Choir | Supported (Cocoa GUI, or headless with `--no-gui`) | Supported with a **Blood `pkg/ui` GUI** (`dist/<Name>.clap` + `<Name>-gui` + `<Name>.rgba`; X11 embedded or floating) when wgpu-native v29 is available; otherwise headless / `--no-gui` |
 | `tools/validate_plugin.sh`, `tools/validate_modal.sh` | Supported | Supported (auto-detects bundle directory vs shared object) |
 | `tools/install_plugin.sh` | `~/Library/Audio/Plug-Ins/CLAP` | `~/.clap` |
 | CLAP Harness native host engine (`host_engine.c`) | CoreAudio AudioQueue | ALSA (`libasound2-dev`); compiled and smoke-tested loading a Linux plugin and rendering audio |
 
 Tested end-to-end on **macOS 15+ Apple Silicon** (Blood 0.0.23–0.0.25, Clang 16+) and on
-**Linux Mint 22.3 / Ubuntu 24.04 x86-64** (GCC 13 / Clang, Blood 0.0.24): all three modal
-plugins and SoundMatch-exported plugins build on Linux and pass the C host harnesses plus
-`clap-validator` (35/44, 0 failed, 9 skipped). The Cocoa plugin GUIs (`gui.m`) are macOS-only;
-Linux plugin builds are headless (no `clap.gui` extension), which Bitwig Studio and other hosts
-display using their own generic parameter controls. The desktop app UIs remain macOS-first
-(their Blood sources compile on Linux, but the `pkg/ui` Linux renderer requires wgpu-native;
-`clap_harness` was smoke-tested on Linux through its ALSA host engine rather than its window).
+**Linux Mint 22.3 / Ubuntu 24.04 x86-64** (GCC 13 / Clang 18, Blood 0.0.24, wgpu-native
+v29.0.1.1, Vulkan lavapipe): all three modal plugins and SoundMatch-exported plugins build on
+Linux and pass the C host harnesses plus `clap-validator` (35/44, 0 failed, 9 skipped). On
+Linux the modal plugins build with a **Blood `pkg/ui` GUI** embedded into the host X11 window
+(XEmbed) or shown as a floating window; knob/test IPC, host rescan/flush/request_process
+callbacks, hide/show, and destroy were verified under Xvfb with a C X11 CLAP GUI host. The
+desktop app UIs remain macOS-first (their Blood sources compile on Linux, but the `pkg/ui`
+Linux renderer needs wgpu-native; `clap_harness` was smoke-tested on Linux through its ALSA
+host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-only.
 
 ## Requirements
 
@@ -338,6 +340,13 @@ display using their own generic parameter controls. The desktop app UIs remain m
 - Linux extras: Python 3 (and `numpy` for `modal_gong.py`); `libasound2-dev` for the CLAP
   Harness host engine; `ffmpeg` for SoundMatch non-WAV decoding and `pw-play`/`ffplay`/`aplay`
   for SoundMatch preview playback; `zip`, `curl`, and optional `xmllint` for ScoreToDAW.
+- **Linux modal GUI extras**: wgpu-native v29 headers/libs (`webgpu/webgpu.h`,
+  `webgpu/wgpu.h`, `libwgpu_native.so`), a Vulkan driver, the Wayland/XCB/xkbcommon/
+  FreeType/HarfBuzz/Fontconfig development packages, and a `BLOOD_CC` wrapper that adds the
+  wgpu-native include/lib paths and `-DUI_LINUX_HAS_WGPU=1` (see `pkg/ui/README.md`). The
+  generators auto-use `~/.local/bin/wgpu-cc` if `BLOOD_CC` is unset. Clang 19+ is recommended;
+  Clang 18 works via the checked-in `shaders_wgsl_fallback.inc` byte-array fallback for C23
+  `#embed`. If the helper build fails, the Linux generators fall back to a headless plugin.
 - Python 3 for the modal generator scripts (`modal_chimes.py` and `modal_handbell.py` use only
   the standard library; `modal_gong.py` needs `numpy`). Re-running `tools/make_icons.py` or the
   `tools/make_*_hero.py` ray tracers additionally needs Pillow (+ `numpy`); the generated `.icns`
@@ -367,7 +376,15 @@ cc -O2 -fobjc-arc -c gui.m -I. -o gui.o   # when GUI is enabled
 cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o [gui.o] \
    -framework Cocoa -framework QuartzCore -framework CoreGraphics \
    -o dist/<Name>.clap/Contents/MacOS/<Name>
-# Linux shared object (always headless, -DMG_NO_GUI):
+# Linux shared object with Blood pkg/ui GUI (when gui_helper + modal_gui_linux.c + hero.rgba
+# are staged by the generator):
+cc -O2 -std=c11 -fPIC -c shim.c -I<clap include> -o shim.o
+cc -O2 -std=c11 -fPIC -c modal_gui_linux.c -I. -I<clap include> -o modal_gui_linux.o
+cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive \
+   shim.o modal_gui_linux.o -lm -ldl -lpthread -o dist/<Name>.clap
+cp gui_helper dist/<Name>-gui
+cp hero.rgba dist/<Name>.rgba
+# Linux headless fallback (--no-gui, or helper unavailable):
 cc -O2 -std=c11 -fPIC -DMG_NO_GUI -c shim.c -I<clap include> -o shim.o
 cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o \
    -lm -ldl -lpthread -o dist/<Name>.clap
@@ -386,13 +403,43 @@ python3 tools/modal_handbell.py --out /tmp/out --no-gui
 python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out /tmp/out --no-gui
 ```
 
-On Linux the generators automatically build headless shared-object plugins (and print a
-notice); the same commands work unchanged. Use `--no-build` to generate the `.source` project
-without compiling. The generators resolve `BLOOD` (environment variable, `~/.local/bin/blood`,
-`~/.blood/bin/blood`, then `PATH`) and `SOUNDMATCH_CLAP_INCLUDE` (environment variable, else the
-repo's `vendor/clap/include`) while writing `build.sh`; those paths are embedded in the
-generated script, so re-run the generator on another machine (or adjust those variables before
-generating) if the paths differ.
+On Linux with wgpu-native configured, the generators build the Blood `pkg/ui` helper
+(`modal_gui_linux.main` -> `<Name>.source/gui_helper`) and stage `hero.rgba` and
+`modal_gui_linux.c`, so `build.sh` links the Linux GUI shim and emits `<Name>.clap`,
+`<Name>-gui`, and `<Name>.rgba` under `dist/`. If the helper cannot be built, or with
+`--no-gui`, the generators emit the headless shared object instead (and print a notice). Use
+`--no-build` to generate the `.source` project without compiling. The generators resolve
+`BLOOD` (environment variable, `~/.local/bin/blood`, `~/.blood/bin/blood`, then `PATH`) and
+`SOUNDMATCH_CLAP_INCLUDE` (environment variable, else the repo's `vendor/clap/include`) while
+writing `build.sh`; those paths are embedded in the generated script, so re-run the generator
+on another machine (or adjust those variables before generating) if the paths differ.
+
+### Linux Blood UI plugin GUI
+
+The Linux modal GUI is generated by the Blood package `modal_gui_linux/` using the vendored
+`pkg/ui` toolkit, and launched by the plugin's C guest shim (`tools/modal_gui_linux.c`):
+
+- The helper is a sibling executable `<Name>-gui` next to `<Name>.clap`, with a raw
+  1040×660 RGBA hero image `<Name>.rgba` (`assets/*_hero.rgba`). It draws the ray-traced hero,
+  title/subtitle, custom canvas knobs with the same value formatters as the Cocoa GUI, and a
+  **TEST** button (D2 for Gong, C4 for Chimes/Handbell); clicking the artwork also strikes.
+- `modal_shim.c` advertises `CLAP_WINDOW_API_X11` (and floating Wayland). On `set_parent`, the
+  shim receives the host X11 parent XID and passes it to the helper via
+  `BLOOD_UI_X11_PARENT`; the vendored `pkg/ui` X11 backend creates the window as a child of
+  that XID (with `_XEMBED_INFO`), giving Bitwig-style embedded hosting. Without a parent XID
+  the helper opens a floating top-level window.
+- Params sync both ways through files in a per-instance `/tmp/modal-gui-*` directory: the
+  shim's poller thread reads knob/test events (`event.txt`) and calls the plugin's atomic
+  param setter + `clap_host_params` rescan/flush/request_process; host automation and state
+  loads are written to `state.txt` for the helper's 50 ms tick.
+- `tools/install_plugin.sh` on Linux copies `<Name>.clap`, `<Name>-gui`, and `<Name>.rgba`
+  into `~/.clap`. `--no-gui` remains the headless fallback and is also what Clap-validator/C
+  hosts exercise when no GUI is needed.
+- The Linux GUI can be verified under Xvfb with `tools/validate_modal_gui.sh <Name>.clap`
+  (uses `tests/gui_host_linux.c` + xdotool when present): embedded window creation, knob
+  drag IPC, host rescan/flush/request_process, hide/show, and destroy all pass. The `pkg/ui` Linux host
+  carries two small local patches: `BLOOD_UI_X11_PARENT` embedding support and the C23
+  `#embed` fallback header for Clang < 19 (preserving the upstream `#embed` path).
 
 ## Headless trainer and validators
 
@@ -484,8 +531,10 @@ harness/                 CLAP Harness app (Blood UI + C host engine)
   host_engine.c          CLAP host + AudioQueue engine exposed as hx_* C ABI
   clap/                  vendored CLAP 1.2.2 headers for host_engine.c
   harness_tests.blood
+modal_gui_linux/         Blood pkg/ui Linux plugin GUI helper (hero, knobs, TEST, IPC)
 tests/clap_host.c        standalone CLAP host harness for generated SoundMatch plugins
 tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell
+tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
 tools/
   modal_gong.py          modal partial fitter + Blood/C/ObjC CLAP plugin generator
   modal_chimes.py        tubular-bell chimes Blood/C/ObjC CLAP plugin generator
@@ -494,19 +543,24 @@ tools/
   modal_handbell.py      handbell modal + gyratory swing CLAP plugin generator
   handbell_gui.m         Handbell Choir Cocoa GUI (hero, 18 knobs, Test)
   make_handbell_hero.py  ray-traced handbell + swirl arcs hero renderer
-  modal_shim.c.in        C CLAP shim template (GUI or -DMG_NO_GUI)
+  modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
+  modal_gui_linux.c      Linux CLAP GUI backend (spawns helper, X11 embed, IPC)
+  modal_linux_gui.py     builds/stages the Blood pkg/ui Linux helper for generators
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
   package_apps.sh        packages SoundMatch.app, CLAP Harness.app and ScoreToDAW.app bundles
   build_apps.sh          builds all three apps and packages them
   validate_plugin.sh     C host + clap-validator on a SoundMatch .clap (macOS bundle or Linux .so)
   validate_modal.sh      C host + clap-validator on a modal .clap (macOS bundle or Linux .so)
+  validate_modal_gui.sh  Xvfb X11 embedding + knob IPC test for Linux modal Blood GUIs
   install_plugin.sh      copies a .clap locally (~/Library/... or ~/.clap) or scp to a macOS host
 assets/icons/            SoundMatch.icns, CLAPHarness.icns, ScoreToDAW.icns (+ PNG previews)
 assets/modal_gong_hero.*  ray-traced 2x gong hero image embedded in ModalGong GUI
 assets/chimes_hero.*      ray-traced 2x chimes stand + gavel hero embedded in Chimes GUI
 assets/handbell_hero.*    ray-traced 2x handbell + swirl arcs hero embedded in Handbell GUI
+assets/*_hero.rgba        1040x660 raw RGBA hero images uploaded by the Linux Blood GUI helper
+                           (derived from the checked-in hero JPEGs with Pillow)
 vendor/clap/             official CLAP 1.2.2 headers (MIT, see vendor/clap/LICENSE)
 pkg/                     vendored Blood UI packages (MIT, see pkg/LICENSE.blood)
 testdata/                pluck.wav, bell.wav fixtures

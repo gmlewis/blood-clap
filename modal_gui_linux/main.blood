@@ -1,0 +1,510 @@
+namespace modal_gui_linux
+
+const WIN_W: f32 = 1040.0f32
+const WIN_H: f32 = 660.0f32
+
+@derive(Copy)
+enum Msg {
+    Param(u32, f32)
+    Test
+    Tick
+    Quit
+}
+
+struct AppState {
+    kind: str = "handbell"
+    title: str = "Handbell Choir"
+    subtitle: str = "GYRATORY SWING SYNTHESIZER"
+    dir: str = ""
+    hero_path: str = ""
+    hero: ui.ImageId = ui.ImageId.none()
+    hero_loaded: bool = false
+    names: Vec<str> = []
+    defaults: [f32; 18] = [0.5f32; 18]
+    vals: [f32; 18] = [0.5f32; 18]
+    n: u64 = 0u64
+    seq: u64 = 0u64
+    pending_seq: u64 = 0u64
+    pulse: f32 = 0.0f32
+    tick_scheduled: bool = false
+    last_state: str = ""
+}
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.is_empty() { fallback } else { v },
+        .None => fallback,
+    }
+}
+
+fn write_text_quiet(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn read_text_quiet(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+fn add_param(mut s: AppState, name: str, def: f32) {
+    s.names.push(name.clone())
+    s.defaults[s.n] = def
+    s.vals[s.n] = def
+    s.n += 1u64
+}
+
+fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
+    let s = AppState {}
+    s.dir = env_or("MODAL_GUI_DIR", "/tmp")
+    s.hero_path = env_or("MODAL_GUI_HERO", "")
+    let np = std.num.parse_u64(env_or("MODAL_GUI_NPARAMS", "0")) ?? 0u64
+    if np == 15u64 {
+        s.kind = "gong"
+        s.title = "MODAL GONG"
+        s.subtitle = "MODAL RESONATOR SYNTHESIZER"
+        add_param(mut s, "Volume", 0.50f32)
+        add_param(mut s, "Tune", 0.50f32)
+        add_param(mut s, "Inharmony", 0.50f32)
+        add_param(mut s, "Brightness", 0.50f32)
+        add_param(mut s, "Decay", 0.50f32)
+        add_param(mut s, "Attack", 0.72f32)
+        add_param(mut s, "Release", 0.65f32)
+        add_param(mut s, "Tone", 0.80f32)
+        add_param(mut s, "Resonance", 0.12f32)
+        add_param(mut s, "Drive", 0.10f32)
+        add_param(mut s, "Strike", 0.00f32)
+        add_param(mut s, "Strike Decay", 0.50f32)
+        add_param(mut s, "Air", 0.00f32)
+        add_param(mut s, "Air Decay", 0.50f32)
+        add_param(mut s, "Width", 0.50f32)
+    } else if np == 14u64 {
+        s.kind = "chimes"
+        s.title = "ORCHESTRAL CHIMES"
+        s.subtitle = "TUBULAR BELL SYNTHESIZER"
+        add_param(mut s, "Volume", 0.50f32)
+        add_param(mut s, "Tune", 0.50f32)
+        add_param(mut s, "Brightness", 0.50f32)
+        add_param(mut s, "Decay", 0.50f32)
+        add_param(mut s, "Release", 0.68f32)
+        add_param(mut s, "Attack", 0.32f32)
+        add_param(mut s, "Strike", 0.16f32)
+        add_param(mut s, "Mallet Tone", 0.50f32)
+        add_param(mut s, "Shimmer", 0.50f32)
+        add_param(mut s, "Stretch", 0.50f32)
+        add_param(mut s, "Tone", 0.82f32)
+        add_param(mut s, "Drive", 0.08f32)
+        add_param(mut s, "Width", 0.50f32)
+        add_param(mut s, "Clang", 0.50f32)
+    } else {
+        s.kind = "handbell"
+        s.title = "HANDBELL CHOIR"
+        s.subtitle = "GYRATORY SWING SYNTHESIZER"
+        add_param(mut s, "Volume", 0.50f32)
+        add_param(mut s, "Tune", 0.50f32)
+        add_param(mut s, "Brightness", 0.50f32)
+        add_param(mut s, "Decay", 0.50f32)
+        add_param(mut s, "Release", 0.72f32)
+        add_param(mut s, "Attack", 0.35f32)
+        add_param(mut s, "Strike", 0.32f32)
+        add_param(mut s, "Mallet Tone", 0.50f32)
+        add_param(mut s, "Shimmer", 0.50f32)
+        add_param(mut s, "Tone", 0.95f32)
+        add_param(mut s, "Drive", 0.05f32)
+        add_param(mut s, "Width", 0.50f32)
+        add_param(mut s, "Swing Rate", 0.50f32)
+        add_param(mut s, "Swing Depth", 0.30f32)
+        add_param(mut s, "Tone Sweep", 0.35f32)
+        add_param(mut s, "Doppler", 0.25f32)
+        add_param(mut s, "Phase", 0.25f32)
+        add_param(mut s, "Room", 0.18f32)
+    }
+    // Initial values from the state file (line 1 ack seq, line 2 values).
+    let raw = read_text_quiet("${s.dir}/state.txt")
+    if !raw.is_empty() {
+        let lines = raw.lines()
+        if lines.len() >= 2u64 {
+            let ack = std.num.parse_u64(lines[0u64].trim()) ?? 0u64
+            let toks = lines[1u64].trim().split(" ")
+            let i = 0u64
+            for t in toks {
+                if i >= s.n { break }
+                if !t.is_empty() { s.vals[i] = (std.num.parse_f64(t) ?? s.vals[i].to_f64()).to_f32() }
+                i += 1u64
+            }
+            s.seq = ack
+            s.pending_seq = ack
+            s.last_state = raw.clone()
+        }
+    }
+    s
+}
+
+fn map_log(p: f32, lo: f32, hi: f32) -> f32 {
+    let x = ui.clamp01(p)
+    lo * std.f32.pow(hi / lo, x)
+}
+
+fn fmt_signed(v: f32, dec: u64) -> str {
+    let sign = if v >= 0.0f32 { "+" } else { "" }
+    "${sign}${std.text.fmt_f32_fixed(v, dec)}"
+}
+
+fn fmt_hz(hz: f32) -> str {
+    if hz < 1000.0f32 { "${std.text.fmt_f32_fixed(hz, 0u64)} Hz" }
+    else { "${std.text.fmt_f32_fixed(hz / 1000.0f32, 1u64)} kHz" }
+}
+
+fn fmt_ms(sec: f32) -> str {
+    if sec < 1.0f32 { "${std.text.fmt_f32_fixed(sec * 1000.0f32, 0u64)} ms" }
+    else { "${std.text.fmt_f32_fixed(sec, 2u64)} s" }
+}
+
+fn format_value(s: AppState, idx: u64, x: f32) -> str {
+    let p = ui.clamp01(x)
+    if s.kind == "gong" {
+        if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
+        if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
+        if idx == 2u64 { return "${std.text.fmt_f32_fixed(std.f32.pow(2.0f32, (p - 0.5f32) * 1.5f32), 2u64)}×" }
+        if idx == 3u64 { return "${fmt_signed((p - 0.5f32) * 24.0f32, 1u64)} dB/o" }
+        if idx == 4u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.25f32, 4.0f32), 2u64)}×" }
+        if idx == 5u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.0005f32, 0.2f32) * 1000.0f32, if p < 0.5f32 { 1u64 } else { 0u64 })} ms" }
+        if idx == 6u64 { return fmt_ms(map_log(p, 0.05f32, 3.0f32)) }
+        if idx == 7u64 { return fmt_hz(map_log(p, 150.0f32, 18000.0f32)) }
+        if idx == 8u64 { return std.text.fmt_f32_fixed(0.5f32 + p * 7.5f32, 2u64) }
+        if idx == 9u64 { return "${std.text.fmt_f32_fixed(1.0f32 + p * 7.0f32, 1u64)}×" }
+        if idx == 10u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 11u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.004f32, 0.25f32) * 1000.0f32, 0u64)} ms" }
+        if idx == 12u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 13u64 { return fmt_ms(map_log(p, 0.08f32, 3.0f32)) }
+        if idx == 14u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+    } else if s.kind == "chimes" {
+        if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
+        if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
+        if idx == 2u64 { return "${fmt_signed((p - 0.5f32) * 24.0f32, 1u64)} dB/o" }
+        if idx == 3u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.25f32, 4.0f32), 2u64)}×" }
+        if idx == 4u64 { return fmt_ms(map_log(p, 0.05f32, 6.0f32)) }
+        if idx == 5u64 {
+            let ms = map_log(p, 0.0003f32, 0.05f32) * 1000.0f32
+            return if ms < 10.0f32 { "${std.text.fmt_f32_fixed(ms, 1u64)} ms" } else { "${std.text.fmt_f32_fixed(ms, 0u64)} ms" }
+        }
+        if idx == 6u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 7u64 {
+            let a = std.f32.min(map_log(p, 0.15f32, 0.85f32), 0.985f32)
+            let hz = -std.f32.ln(1.0f32 - a) * 48000.0f32 / 6.28318531f32
+            return fmt_hz(hz)
+        }
+        if idx == 8u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 9u64 { return "${std.text.fmt_f32_fixed(std.f32.pow(2.0f32, (p - 0.5f32) * 0.8f32), 2u64)}×" }
+        if idx == 10u64 { return fmt_hz(map_log(p, 150.0f32, 18000.0f32)) }
+        if idx == 11u64 { return "${std.text.fmt_f32_fixed(1.0f32 + p * 6.0f32, 1u64)}×" }
+        if idx == 12u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+        if idx == 13u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.35f32, 2.8f32), 2u64)}×" }
+    } else {
+        if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
+        if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
+        if idx == 2u64 { return "${fmt_signed((p - 0.5f32) * 24.0f32, 1u64)} dB/o" }
+        if idx == 3u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.25f32, 4.0f32), 2u64)}×" }
+        if idx == 4u64 { return fmt_ms(map_log(p, 0.05f32, 6.0f32)) }
+        if idx == 5u64 {
+            let ms = map_log(p, 0.0003f32, 0.05f32) * 1000.0f32
+            return if ms < 10.0f32 { "${std.text.fmt_f32_fixed(ms, 1u64)} ms" } else { "${std.text.fmt_f32_fixed(ms, 0u64)} ms" }
+        }
+        if idx == 6u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 7u64 {
+            let a = std.f32.min(map_log(p, 0.15f32, 0.85f32), 0.985f32)
+            let hz = -std.f32.ln(1.0f32 - a) * 48000.0f32 / 6.28318531f32
+            return fmt_hz(hz)
+        }
+        if idx == 8u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 9u64 { return fmt_hz(map_log(p, 150.0f32, 18000.0f32)) }
+        if idx == 10u64 { return "${std.text.fmt_f32_fixed(1.0f32 + p * 6.0f32, 1u64)}×" }
+        if idx == 11u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+        if idx == 12u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.15f32, 2.5f32), 2u64)} Hz" }
+        if idx == 13u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 14u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 15u64 {
+            let sw = s.vals[13u64]
+            return "±${std.text.fmt_f32_fixed(1731.234f32 * p * sw * 0.012f32, 1u64)} ct"
+        }
+        if idx == 16u64 {
+            let sw = s.vals[13u64]
+            return "±${std.text.fmt_f32_fixed(360.0f32 * p * sw * 0.35f32, 0u64)}°"
+        }
+        if idx == 17u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+    }
+    std.text.fmt_f32_fixed(x, 2u64)
+}
+
+fn paint_knob(mut c: ui.canvas.Ctx, ratio: f32, body: ui.Color, rim: ui.Color, track: ui.Color, fill: ui.Color, ink: ui.Color) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let cx = w * 0.5f32
+    let cy = h * 0.5f32
+    let center = ui.canvas.Pt.new(cx, cy)
+    let side = std.num.min(w, h)
+    let r_body = side * 0.38f32
+    let r_ring = r_body + 3.0f32
+    let tau: f32 = 6.28318531f32
+    let n = 32u64
+    for i in 0..n {
+        let a0 = tau * i.to_f32() / n.to_f32()
+        let a1 = tau * (i + 1u64).to_f32() / n.to_f32()
+        let p0 = ui.canvas.Pt.new(cx + r_body * std.f32.cos(a0), cy + r_body * std.f32.sin(a0))
+        let p1 = ui.canvas.Pt.new(cx + r_body * std.f32.cos(a1), cy + r_body * std.f32.sin(a1))
+        ui.canvas.Ctx.tri_solid(mut c, center, p0, p1, body, 0u32)
+    }
+    let rim_st = ui.canvas.StrokeStyle { width: 1.2f32, ink: rim }
+    ui.canvas.Ctx.arc(mut c, center, r_body, 0.0f32, tau, rim_st)
+    let a0: f32 = -2.3561945f32
+    let a1: f32 = 2.3561945f32
+    let track_st = ui.canvas.StrokeStyle { width: 3.2f32, ink: track, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.ring(mut c, center, r_ring, a0, a1, 1.0f32, track_st)
+    let r = ui.clamp01(ratio)
+    if r > 0.0005f32 {
+        let fill_st = ui.canvas.StrokeStyle { width: 3.2f32, ink: fill, caps: ui.CAP_ROUND }
+        ui.canvas.Ctx.ring(mut c, center, r_ring, a0, a1, r, fill_st)
+    }
+    let ang = a0 + r * (a1 - a0)
+    let dx = std.f32.cos(ang)
+    let dy = std.f32.sin(ang)
+    let p_in = ui.canvas.Pt.new(cx + dx * r_body * 0.16f32, cy + dy * r_body * 0.16f32)
+    let p_out = ui.canvas.Pt.new(cx + dx * r_body * 0.84f32, cy + dy * r_body * 0.84f32)
+    let ind_st = ui.canvas.StrokeStyle { width: 2.0f32, ink: ink, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, p_in, p_out, ind_st)
+}
+
+fn knob<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    idx: u64,
+    s: AppState,
+    theme: ui.Theme,
+    on_change: |f32| -> Msg,
+) {
+    let val = s.vals[idx]
+    let ratio = ui.clamp01(val)
+    let name_st = v.style(ui.Style {
+        font: ui.Font.aligned(9.4f32, ui.FACE_MEDIUM, .Center)
+        color: .Some(ui.Color.from_rgb(0xe2be8au32, 0.86f32))
+    })
+    let val_st = v.style(ui.Style {
+        font: ui.Font.aligned(8.7f32, ui.FACE_TABULAR_MONO, .Center)
+        color: .Some(ui.Color.from_rgb(0xf2d6a8u32, 0.90f32))
+    })
+    let body = ui.Color.from_rgb(0x272a33u32, 1.0f32)
+    let rim = ui.Color.from_rgb(0xffcf8au32, 0.32f32)
+    let track = ui.Color.from_rgb(0xffcf8au32, 0.16f32)
+    let fill = ui.Color.from_rgb(0xffb44eu32, 0.95f32)
+    let ink = ui.Color.from_rgb(0xfff2dcu32, 1.0f32)
+    v.col(key, ui.Box { w: .Fixed(132.0f32), gap: 1.0f32, align: .Center }) { mut v =>
+        v.text("name", s.names[idx], name_st)
+        v.stack("dial_stack", ui.Box { w: .Fixed(54.0f32), h: .Fixed(54.0f32) }) { mut v =>
+            v.canvas("dial", ui.Size { w: 54.0f32, h: 54.0f32 }, |mut c, _t| {
+                paint_knob(mut c, ratio, body, rim, track, fill, ink)
+            })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { return .None }
+                let r = ui.clamp01((ev.x - ev.rect.x) / ev.rect.w)
+                if std.f32.abs(r - ratio) < 0.002f32 { .None } else { .Some(on_change(r)) }
+            })
+        }
+        v.text("val", format_value(s, idx, val), val_st)
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let title_st = v.style(ui.Style {
+        font: ui.Font.aligned(27.0f32, ui.FACE_SEMIBOLD, .Left)
+        color: .Some(ui.Color.from_rgb(0xffe0a0u32, 0.98f32))
+    })
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.aligned(9.5f32, ui.FACE_MEDIUM, .Left)
+        color: .Some(ui.Color.from_rgb(0xe2be8au32, 0.86f32))
+    })
+    let panel_st = v.style(ui.Style {
+        radius: 22.0f32
+        corners: .Squircle
+        bg: .Some(ui.Color.from_rgb(0x12131au32, 0.72f32))
+        border_w: 1.0f32
+        border: .Some(ui.Color.from_rgb(0xffcf8au32, 0.22f32))
+        pad: ui.Insets.all(16.0f32)
+        clip_children: true
+    })
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x05060au32, 1.0f32)) })
+    let bg_rect = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x05060au32, 1.0f32)) })
+    let footer_st = v.style(ui.Style {
+        font: ui.Font.aligned(8.5f32, ui.FACE_MEDIUM, .Center)
+        color: .Some(ui.Color.from_rgb(0xc8b79au32, 0.65f32))
+    })
+
+    v.stack("root", ui.Box { w: .Fixed(WIN_W), h: .Fixed(WIN_H), style: root_st }) { mut v =>
+        if s.hero_loaded {
+            v.image("hero", ui.Size { w: WIN_W, h: WIN_H }, s.hero)
+        } else {
+            v.rect("bg", ui.Box { w: .Fill, h: .Fill, style: bg_rect })
+        }
+        v.row("body", ui.Box { w: .Fixed(WIN_W), h: .Fixed(WIN_H) }) { mut v =>
+            v.col("left", ui.Box { w: .Fixed(552.0f32), h: .Fill, pad: ui.Insets { top: 40.0f32, right: 24.0f32, bottom: 24.0f32, left: 50.0f32 }, gap: 4.0f32 }) { mut v =>
+                v.text("title", s.title, title_st)
+                v.text("subtitle", s.subtitle, sub_st)
+            }
+            v.on_click(Msg.Test)
+            v.col("panel", ui.Box { w: .Fixed(448.0f32), h: .Fixed(592.0f32), style: panel_st, gap: 4.0f32 }) { mut v =>
+                // compact 3-column knob grid
+                let rows = (s.n + 2u64) / 3u64
+                for r in 0..rows {
+                    v.row_ix(r, ui.Box { gap: 0.0f32, align: .Center }) { mut v =>
+                        for c in 0..3u64 {
+                            let idx = r * 3u64 + c
+                            if idx < s.n {
+                                let key = "k${idx}"
+                                knob(mut v, key, idx, s, t, |ratio| Msg.Param(idx.to_u32(), ratio))
+                            } else {
+                                v.spacer("sp${idx}", .Fixed(132.0f32), .Fixed(1.0f32))
+                            }
+                        }
+                    }
+                }
+                v.space()
+                let test_label = if s.kind == "gong" { "TEST  ·  STRIKE D2" } else { "TEST  ·  STRIKE C4" }
+                ui.kit.button(mut v, "test", test_label, ui.kit.ButtonStyle {
+                    kind: .Primary
+                    size: .Md
+                    radius: 10.0f32
+                }, .Dark, Msg.Test)
+                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else { "Click the handbell or TEST to strike C4" }
+                v.text("hint", hint, footer_st)
+            }
+        }
+    }
+}
+
+fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match msg {
+        .Param(idx, ratio) => {
+            let i = idx.to_u64()
+            if i < s.n {
+                s.vals[i] = ui.clamp01(ratio)
+                s.seq += 1u64
+                s.pending_seq = s.seq
+                let ev = "${s.seq} P ${i} ${std.text.fmt_f32_fixed(s.vals[i], 6u64)}\n"
+                write_text_quiet("${s.dir}/event.txt", ev)
+                s.pulse = 1.0f32
+            }
+        }
+        .Test => {
+            s.seq += 1u64
+            s.pending_seq = s.seq
+            let key: i32 = if s.kind == "gong" { 38i32 } else { 60i32 }
+            write_text_quiet("${s.dir}/event.txt", "${s.seq} T ${key} 1.000000\n")
+            s.pulse = 1.0f32
+        }
+        .Tick => {
+            let raw = read_text_quiet("${s.dir}/state.txt")
+            if !raw.is_empty() && raw != s.last_state {
+                let lines = raw.lines()
+                if lines.len() >= 2u64 {
+                    let ack = std.num.parse_u64(lines[0u64].trim()) ?? 0u64
+                    if ack >= s.pending_seq {
+                        let toks = lines[1u64].trim().split(" ")
+                        let i = 0u64
+                        for tok in toks {
+                            if i >= s.n { break }
+                            if !tok.is_empty() { s.vals[i] = (std.num.parse_f64(tok) ?? s.vals[i].to_f64()).to_f32() }
+                            i += 1u64
+                        }
+                        s.seq = ack
+                        s.last_state = raw.clone()
+                    }
+                }
+            }
+            if s.pulse > 0.01f32 { s.pulse *= 0.86f32 } else { s.pulse = 0.0f32 }
+        }
+        .Quit => {
+            cmds.quit()
+        }
+    }
+    if !s.tick_scheduled {
+        s.tick_scheduled = true
+        cmds.after(std.time.millis(50), Msg.Tick)
+    }
+}
+
+fn load_hero(mut s: AppState, handle: u64) needs { ui.WindowHost, std.sys.Fs } {
+    if handle == 0u64 || s.hero_path.is_empty() { return }
+    let bytes = try { std.sys.Fs.read(s.hero_path)? } catch { std.sys.IoError { .. } => return }
+    if bytes.len() != (WIN_W.to_u64() * WIN_H.to_u64() * 4u64) { return }
+    let id = ui.WindowHost.image(handle, 0u64, bytes.view_of(), WIN_W.to_u64(), WIN_H.to_u64())
+    if id != 0u64 {
+        s.hero = ui.ImageId { raw: id.to_u32() }
+        s.hero_loaded = true
+    }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = init_state()
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, s.title, WIN_W, WIN_H)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+            load_hero(mut s, r.window_handle(ui.app.MAIN))
+            let _ = r.send(mut s, ui.app.MAIN, Msg.Tick, on)
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    on(mut s, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    s.pulse = 0.0f32
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        run()
+    }
+}

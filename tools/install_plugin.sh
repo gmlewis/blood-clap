@@ -18,6 +18,14 @@ else
   esac
   mkdir -p "$dest"
   rm -rf "$dest/$name"
-  cp -R "$bundle" "$dest/"
+  if [ -f "$bundle" ]; then
+    src_dir=$(dirname "$bundle")
+    stem=${name%.clap}
+    cp "$bundle" "$dest/$name"
+    if [ -f "$src_dir/$stem-gui" ]; then cp "$src_dir/$stem-gui" "$dest/$stem-gui"; chmod +x "$dest/$stem-gui"; fi
+    if [ -f "$src_dir/$stem.rgba" ]; then cp "$src_dir/$stem.rgba" "$dest/$stem.rgba"; fi
+  else
+    cp -R "$bundle" "$dest/"
+  fi
   echo "Installed $dest/$name"
 fi
