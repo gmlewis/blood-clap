@@ -1,7 +1,8 @@
 /*
  * CLAP Harness native engine: loads any CLAP 1.x plugin bundle with dlopen, hosts it with a
  * minimal but complete host (audio-ports, note-ports, params, state, latency/tail, thread-check,
- * host callbacks), and renders its audio output in real time through CoreAudio's AudioQueue.
+ * host callbacks), and renders its audio output in real time through CoreAudio's AudioQueue
+ * (macOS) or ALSA (Linux).
  *
  * The Blood UI calls the small `hx_*` C ABI below; no Blood code runs on the audio thread.
  * One plugin instance is open at a time.
@@ -21,7 +22,12 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef __APPLE__
 #include <AudioToolbox/AudioToolbox.h>
+#else
+#include <alsa/asoundlib.h>
+#include <time.h>
+#endif
 
 #include "clap/clap.h"
 
@@ -113,10 +119,17 @@ static _Atomic float g_volume;
 static _Atomic float g_peak;
 static _Thread_local bool t_audio_thread = false;
 
-/* ---- AudioQueue output ---- */
+/* ---- audio output (AudioQueue on macOS, ALSA on Linux) ---- */
+#ifdef __APPLE__
 static AudioQueueRef g_aq = NULL;
 static AudioQueueBufferRef g_aq_buffers[HX_AQ_BUFFERS];
-static bool g_aq_running = false;
+#else
+static snd_pcm_t *g_pcm = NULL;
+static pthread_t g_audio_tid;
+static bool g_audio_thread_started = false;
+static atomic_int g_audio_stop = 0;
+#endif
+static bool g_audio_running = false;
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                            */
@@ -338,17 +351,10 @@ static bool CLAP_ABI hx_out_push(const clap_output_events_t *list, const clap_ev
 /* ------------------------------------------------------------------ */
 /* audio callback                                                     */
 
-static void audio_callback(void *user, AudioQueueRef aq, AudioQueueBufferRef buf) {
-   (void)user;
+static void hx_render_block(float *out, uint32_t frames) {
    t_audio_thread = true;
-   uint32_t frames = (uint32_t)(buf->mAudioDataBytesCapacity / (2u * sizeof(float)));
-   if (frames > HX_BLOCK_FRAMES) frames = HX_BLOCK_FRAMES;
-   float *out = (float *)buf->mAudioData;
    memset(out, 0, (size_t)frames * 2u * sizeof(float));
-
    if (!g_plugin || !g_active) {
-      buf->mAudioDataByteSize = frames * 2u * (uint32_t)sizeof(float);
-      AudioQueueEnqueueBuffer(aq, buf, 0u, NULL);
       t_audio_thread = false;
       return;
    }
@@ -499,16 +505,43 @@ static void audio_callback(void *user, AudioQueueRef aq, AudioQueueBufferRef buf
    }
 
    pthread_mutex_unlock(&g_plugin_lock);
-   buf->mAudioDataByteSize = frames * 2u * (uint32_t)sizeof(float);
-   AudioQueueEnqueueBuffer(aq, buf, 0u, NULL);
    t_audio_thread = false;
 }
+
+#ifdef __APPLE__
+static void audio_callback(void *user, AudioQueueRef aq, AudioQueueBufferRef buf) {
+   (void)user;
+   uint32_t frames = (uint32_t)(buf->mAudioDataBytesCapacity / (2u * sizeof(float)));
+   if (frames > HX_BLOCK_FRAMES) frames = HX_BLOCK_FRAMES;
+   float *out = (float *)buf->mAudioData;
+   hx_render_block(out, frames);
+   buf->mAudioDataByteSize = frames * 2u * (uint32_t)sizeof(float);
+   AudioQueueEnqueueBuffer(aq, buf, 0u, NULL);
+}
+#else
+static void *linux_audio_thread(void *arg) {
+   (void)arg;
+   float out[HX_BLOCK_FRAMES * 2u];
+   while (!atomic_load(&g_audio_stop)) {
+      hx_render_block(out, HX_BLOCK_FRAMES);
+      snd_pcm_sframes_t wrote = snd_pcm_writei(g_pcm, out, HX_BLOCK_FRAMES);
+      if (wrote < 0) {
+         if (snd_pcm_recover(g_pcm, (int)wrote, 1) < 0) break;
+      } else if (wrote == 0) {
+         struct timespec ts = {0, 1000000L};
+         nanosleep(&ts, NULL);
+      }
+   }
+   return NULL;
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* audio device control                                               */
 
 static int audio_start_internal(void) {
-   if (g_aq_running) return 0;
+   if (g_audio_running) return 0;
+#ifdef __APPLE__
    AudioStreamBasicDescription fmt;
    memset(&fmt, 0, sizeof(fmt));
    fmt.mSampleRate = g_sample_rate > 0.0 ? g_sample_rate : HX_DEFAULT_SR;
@@ -543,19 +576,57 @@ static int audio_start_internal(void) {
       g_aq = NULL;
       return -1;
    }
-   g_aq_running = true;
+   g_audio_running = true;
    return 0;
+#else
+   unsigned rate = (unsigned)(g_sample_rate > 0.0 ? g_sample_rate : HX_DEFAULT_SR);
+   int err = snd_pcm_open(&g_pcm, "default", SND_PCM_STREAM_PLAYBACK, 0);
+   if (err < 0 || !g_pcm) {
+      g_pcm = NULL;
+      return -1;
+   }
+   err = snd_pcm_set_params(g_pcm, SND_PCM_FORMAT_FLOAT_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                            2u, rate, 1, 50000u);
+   if (err < 0) {
+      snd_pcm_close(g_pcm);
+      g_pcm = NULL;
+      return -1;
+   }
+   atomic_store(&g_audio_stop, 0);
+   if (pthread_create(&g_audio_tid, NULL, linux_audio_thread, NULL) != 0) {
+      snd_pcm_close(g_pcm);
+      g_pcm = NULL;
+      return -1;
+   }
+   g_audio_thread_started = true;
+   g_audio_running = true;
+   return 0;
+#endif
 }
 
 static void audio_stop_internal(void) {
+#ifdef __APPLE__
    if (!g_aq) {
-      g_aq_running = false;
+      g_audio_running = false;
       return;
    }
    AudioQueueStop(g_aq, true);
    AudioQueueDispose(g_aq, true);
    g_aq = NULL;
-   g_aq_running = false;
+   g_audio_running = false;
+#else
+   atomic_store(&g_audio_stop, 1);
+   if (g_audio_thread_started) {
+      pthread_join(g_audio_tid, NULL);
+      g_audio_thread_started = false;
+   }
+   if (g_pcm) {
+      snd_pcm_drop(g_pcm);
+      snd_pcm_close(g_pcm);
+      g_pcm = NULL;
+   }
+   g_audio_running = false;
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -914,18 +985,24 @@ void hx_close(void) {
 }
 
 int hx_is_open(void) { return g_plugin ? 1 : 0; }
-int hx_audio_running(void) { return g_aq_running ? 1 : 0; }
+int hx_audio_running(void) { return g_audio_running ? 1 : 0; }
 int hx_audio_start(void) { return audio_start_internal() == 0 ? 0 : -1; }
 void hx_audio_stop(void) { audio_stop_internal(); }
 
 int hx_gui_supported(void) {
+#ifdef __APPLE__
    if (!g_plugin || !g_gui_ext || !g_gui_ext->is_api_supported) return 0;
    bool flt = g_gui_ext->is_api_supported(g_plugin, CLAP_WINDOW_API_COCOA, true);
    bool emb = g_gui_ext->is_api_supported(g_plugin, CLAP_WINDOW_API_COCOA, false);
    return (flt || emb) ? 1 : 0;
+#else
+   /* The embedded host GUI window is Cocoa-only; on Linux use the plugin inside a DAW. */
+   return 0;
+#endif
 }
 int hx_gui_shown(void) { return g_gui_visible ? 1 : 0; }
 int hx_gui_toggle(void) {
+#ifdef __APPLE__
    if (!g_plugin || !g_gui_ext) return -1;
    if (!g_gui_created) {
       bool use_floating = g_gui_ext->is_api_supported && g_gui_ext->is_api_supported(g_plugin, CLAP_WINDOW_API_COCOA, true);
@@ -947,6 +1024,9 @@ int hx_gui_toggle(void) {
       return 1;
    }
    return -4;
+#else
+   return -1;
+#endif
 }
 
 void hx_set_volume(double gain) {
@@ -1058,7 +1138,7 @@ void hx_all_notes_off(void) {
 
 void hx_reset_plugin(void) {
    if (!g_plugin) return;
-   if (g_aq_running) {
+   if (g_audio_running) {
       atomic_store(&g_reset_requested, 1);
    } else {
       pthread_mutex_lock(&g_plugin_lock);
@@ -1089,7 +1169,7 @@ void hx_poll(void) {
       pthread_mutex_unlock(&g_plugin_lock);
    }
    if (atomic_exchange(&g_restart_requested, 0)) {
-      bool was_running = g_aq_running;
+      bool was_running = g_audio_running;
       audio_stop_internal();
       pthread_mutex_lock(&g_plugin_lock);
       if (g_plugin && g_active) {

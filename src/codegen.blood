@@ -1,5 +1,6 @@
 /// Code generation: writes a self-contained CLAP plugin project (Blood synth + CLAP C shim),
-/// builds it, and returns the macOS `.clap` bundle path.
+/// builds it, and returns the platform `.clap` path (macOS bundle directory or Linux shared
+/// object file).
 ///
 /// The generated plugin reuses `src/synth.blood` verbatim (namespace renamed), so the
 /// instrument that was trained is the same code the plugin ships.
@@ -127,16 +128,32 @@ cd "$(dirname "$0")"
     s.push(shq(blood_bin))
     s.push("\n")
     s.push(r##""$BLOOD" build soundmatch_plugin --emit staticlib -o libsmplugin.a
-cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"##)
+UNAME=$(uname -s)
+CLAP_INC="##)
     s.push(shq(clap_include))
-    s.push(r##" -o shim.o
-mkdir -p "##)
+    s.push(r##"
+if [ "$UNAME" = "Darwin" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p "##)
     s.push(shq("dist/$bundle.clap/Contents/MacOS"))
-    s.push("\ncc -dynamiclib -Wl,-force_load,libsmplugin.a shim.o -o ")
+    s.push(r##"
+  cc -dynamiclib -Wl,-force_load,libsmplugin.a shim.o -o "##)
     s.push(shq("dist/$bundle.clap/Contents/MacOS/$binary"))
-    s.push("\ncp Info.plist ")
+    s.push(r##"
+  cp Info.plist "##)
     s.push(shq("dist/$bundle.clap/Contents/Info.plist"))
-    s.push("\nprintf 'Built %s\\n' ")
+    s.push(r##"
+elif [ "$UNAME" = "Linux" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -fPIC -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p dist
+  cc -shared -Wl,--whole-archive libsmplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o "##)
+    s.push(shq("dist/$bundle.clap"))
+    s.push(r##"
+else
+  echo "Unsupported platform: $UNAME" >&2
+  exit 1
+fi
+printf 'Built %s\n' "##)
     s.push(shq("dist/$bundle.clap"))
     s.push("\n")
     s

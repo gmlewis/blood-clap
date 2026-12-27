@@ -21,8 +21,8 @@ test "export_plugin writes, builds, and bundles a CLAP plugin" {
         let res = export_plugin(out_root, "Bell Demo.wav", params, synth_src, clap_inc, blood_bin)
         if !res.ok { dbg(res.log.clone()) }
         assert res.ok
-        let binary = "$out_root/SoundMatch-bell-demo-wav.source/dist/SoundMatch-bell-demo-wav.clap/Contents/MacOS/SoundMatch-bell-demo-wav"
-        let exists = try { std.sys.Fs.exists(binary)? } catch { std.sys.IoError { .. } => false }
+        // macOS builds a .clap bundle directory; Linux builds a shared-object .clap file.
+        let exists = try { std.sys.Fs.exists(res.bundle)? } catch { std.sys.IoError { .. } => false }
         assert exists
     }
 }

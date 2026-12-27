@@ -1,4 +1,5 @@
-/// Minimal WAV codec, target loading/normalization, preview WAV output, and macOS playback.
+/// Minimal WAV codec, target loading/normalization, preview WAV output, and platform playback
+/// (`afplay` on macOS; `pw-play`/`ffplay`/`aplay` on Linux).
 /// Pure Blood: no first-party packages, so the same file can be copied into generated plugins
 /// if needed.
 namespace soundmatch.io
@@ -251,8 +252,48 @@ pub fn prepare_target(raw: [f32], sample_rate: u32) -> (Vec<f32>, f32) {
     (out, hint)
 }
 
-/// Loads a target recording from `path`: WAV natively, and any other format macOS `afconvert`
-/// understands (mp3, m4a, aiff, flac, caf, ...) via a temporary WAV fallback.
+fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn run_status_ok(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
+    match out.status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+fn convert_to_wav(path: str, tmp: str) -> bool needs { std.sys.Process } {
+    // macOS: afconvert knows mp3/m4a/aiff/flac/caf/ogg; Linux/other: ffmpeg fallback.
+    let af = std.sys.command("/usr/bin/afconvert")
+    std.sys.arg(mut af, "-f")
+    std.sys.arg(mut af, "WAVE")
+    std.sys.arg(mut af, "-d")
+    std.sys.arg(mut af, "LEI16")
+    std.sys.arg(mut af, path)
+    std.sys.arg(mut af, tmp)
+    if run_status_ok(af) { return true }
+    let ff = std.sys.command("ffmpeg")
+    std.sys.arg(mut ff, "-hide_banner")
+    std.sys.arg(mut ff, "-loglevel")
+    std.sys.arg(mut ff, "error")
+    std.sys.arg(mut ff, "-y")
+    std.sys.arg(mut ff, "-i")
+    std.sys.arg(mut ff, path)
+    std.sys.arg(mut ff, "-ac")
+    std.sys.arg(mut ff, "1")
+    std.sys.arg(mut ff, "-c:a")
+    std.sys.arg(mut ff, "pcm_s16le")
+    std.sys.arg(mut ff, "-f")
+    std.sys.arg(mut ff, "wav")
+    std.sys.arg(mut ff, tmp)
+    run_status_ok(ff)
+}
+
+/// Loads a target recording from `path`: WAV natively, and any other format `afconvert` (macOS)
+/// or `ffmpeg` (Linux/other) understands (mp3, m4a, aiff, flac, caf, ...) via a temporary WAV
+/// fallback.
 pub fn load_target(path: str) -> Target needs { std.sys.Fs, std.sys.Process } fails { TargetError } {
     let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
     if !exists { fail TargetError { message: "file not found: $path" } }
@@ -262,21 +303,11 @@ pub fn load_target(path: str) -> Target needs { std.sys.Fs, std.sys.Process } fa
     let clip: Clip = try { decode_wav_mono(bytes.view_of())? } catch {
         WavError { .. } => {
             let tmp = "/tmp/soundmatch_convert_${std.sys.Process.pid()}.wav"
-            let cmd = std.sys.command("/usr/bin/afconvert")
-            std.sys.arg(mut cmd, "-f")
-            std.sys.arg(mut cmd, "WAVE")
-            std.sys.arg(mut cmd, "-d")
-            std.sys.arg(mut cmd, "LEI16")
-            std.sys.arg(mut cmd, path)
-            std.sys.arg(mut cmd, tmp)
-            let ran = try { std.sys.Process.run(cmd)? } catch {
-                std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
-                    fail TargetError { message: "unsupported audio format (could not decode WAV or convert with afconvert)" }
-                }
+            if !convert_to_wav(path, tmp) {
+                fail TargetError { message: "unsupported audio format (could not decode WAV or convert with afconvert/ffmpeg)" }
             }
-            let _ = ran
             let cbytes = try { std.sys.Fs.read(tmp)? } catch {
-                std.sys.IoError { .. } => fail TargetError { message: "afconvert produced no output" }
+                std.sys.IoError { .. } => fail TargetError { message: "audio conversion produced no output" }
             }
             try { decode_wav_mono(cbytes.view_of())? } catch {
                 WavError { message } => fail TargetError { message: "converted audio could not be decoded: $message" }
@@ -321,9 +352,27 @@ pub fn write_wav_mono(path: str, samples: [f32], sample_rate: u32) needs { std.s
     }
 }
 
-/// Plays an audio file asynchronously with macOS `afplay` (detached; errors are ignored).
-pub fn play_file(path: str) needs { std.sys.Process } {
-    let cmd = std.sys.command("/usr/bin/afplay")
+/// Plays an audio file asynchronously with the platform's player (`afplay` on macOS, `pw-play`
+/// / `ffplay` / `aplay` on Linux; detached, errors ignored).
+pub fn play_file(path: str) needs { std.sys.Fs, std.sys.Process } {
+    let program = if file_exists("/usr/bin/afplay") {
+        "/usr/bin/afplay"
+    } else if file_exists("/usr/bin/pw-play") {
+        "/usr/bin/pw-play"
+    } else if file_exists("/usr/bin/ffplay") {
+        "/usr/bin/ffplay"
+    } else {
+        "aplay"
+    }
+    let cmd = std.sys.command(program)
+    if program == "/usr/bin/ffplay" {
+        std.sys.arg(mut cmd, "-nodisp")
+        std.sys.arg(mut cmd, "-autoexit")
+        std.sys.arg(mut cmd, "-loglevel")
+        std.sys.arg(mut cmd, "quiet")
+    } else if program == "aplay" {
+        std.sys.arg(mut cmd, "-q")
+    }
     std.sys.arg(mut cmd, path)
     let opts = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null

@@ -4,12 +4,13 @@
 Usage:
     python3 tools/modal_chimes.py [--out DIR] [--name OrchestralChimes]
         [--display "Orchestral Chimes"] [--id com.soundmatch.orchestral-chimes]
-        [--no-build]
+        [--no-gui] [--no-build]
 
 Physically motivated free-free tube bending modes (ratios 1, 2.756, 5.404, 8.933, ...)
 with split doublets (beating/shimmer), mallet noise, velocity brightness, sample-rate
-independent modal complex oscillators, 8-voice polyphony.  No custom GUI yet (the sound
-comes first): the plugin exposes 14 automatable macros for CLAP Harness/Bitwig.
+independent modal complex oscillators, 8-voice polyphony. Builds a macOS bundle with a
+Cocoa GUI, or a headless plugin with --no-gui (also automatic on Linux, where the output
+is a shared-object `.clap` file); the plugin exposes 14 automatable macros.
 """
 import argparse
 import json
@@ -643,10 +644,21 @@ set -eu
 cd "$(dirname "$0")"
 BLOOD='__BLOOD__'
 "$BLOOD" build orchestral_chimes_plugin --emit staticlib -o libmgplugin.a
-cc -O2 -std=c11 -Wall -Wextra -DMG_NO_GUI -c shim.c -I'__CLAP_INC__' -o shim.o
-mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
-cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
-cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+UNAME=$(uname -s)
+CLAP_INC='__CLAP_INC__'
+if [ "$UNAME" = "Darwin" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
+  cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+  cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+elif [ "$UNAME" = "Linux" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p dist
+  cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+else
+  echo "Unsupported platform: $UNAME" >&2
+  exit 1
+fi
 printf 'Built %s\\n' 'dist/__NAME__.clap'
 '''
 
@@ -655,11 +667,22 @@ set -eu
 cd "$(dirname "$0")"
 BLOOD='__BLOOD__'
 "$BLOOD" build orchestral_chimes_plugin --emit staticlib -o libmgplugin.a
-cc -O2 -std=c11 -Wall -Wextra -c shim.c -I'__CLAP_INC__' -o shim.o
-cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
-mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
-cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
-cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+UNAME=$(uname -s)
+CLAP_INC='__CLAP_INC__'
+if [ "$UNAME" = "Darwin" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"$CLAP_INC" -o shim.o
+  cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
+  mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
+  cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+  cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+elif [ "$UNAME" = "Linux" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p dist
+  cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+else
+  echo "Unsupported platform: $UNAME" >&2
+  exit 1
+fi
 printf 'Built %s\\n' 'dist/__NAME__.clap'
 '''
 
@@ -673,6 +696,10 @@ def main():
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--no-gui", action="store_true")
     args = ap.parse_args()
+    on_linux = sys.platform.startswith("linux")
+    no_gui = args.no_gui or on_linux
+    if on_linux and not args.no_gui:
+        print("Linux: Cocoa GUI is macOS-only; building a headless plugin")
 
     modes = build_modes()
     n_modes = len(modes["ratio"])
@@ -733,7 +760,7 @@ def main():
     open(os.path.join(proj, "Info.plist"), "w").write(
         sub(PLIST_TEMPLATE, __NAME__=args.name, __ID__=args.id, __DISPLAY__=args.display))
     open(os.path.join(proj, "modes.json"), "w").write(json.dumps(modes, indent=1))
-    if not args.no_gui:
+    if not no_gui:
         shutil.copyfile(os.path.join(HERE, "modal_gui.h"), os.path.join(proj, "modal_gui.h"))
         shutil.copyfile(os.path.join(HERE, "chimes_gui.m"), os.path.join(proj, "gui.m"))
         hero_path = os.path.join(REPO, "assets", "chimes_hero.jpg")
@@ -756,7 +783,7 @@ def main():
         blood_bin = shutil.which("blood") or "blood"
     clap_inc = os.environ.get("SOUNDMATCH_CLAP_INCLUDE",
                               os.path.join(REPO, "vendor", "clap", "include"))
-    build_tpl = BUILD_TEMPLATE if args.no_gui else BUILD_TEMPLATE_GUI
+    build_tpl = BUILD_TEMPLATE if no_gui else BUILD_TEMPLATE_GUI
     build_sh = sub(build_tpl, __BLOOD__=blood_bin, __CLAP_INC__=clap_inc, __NAME__=args.name)
     bp = os.path.join(proj, "build.sh")
     open(bp, "w").write(build_sh)

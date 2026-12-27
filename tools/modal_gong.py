@@ -4,12 +4,13 @@
 Usage:
     python3 tools/modal_gong.py TARGET.wav [--out DIR] [--name ModalGong]
         [--display "Modal Gong"] [--id com.soundmatch.modal-gong]
-        [--strike SECONDS] [--modes 64] [--no-build]
+        [--strike SECONDS] [--modes 64] [--no-gui] [--no-build]
 
 The script extracts exponentially decaying inharmonic partials (frequency, initial
 amplitude/phase, decay time, stereo coefficients) from a short window after the strike,
 writes a self-contained Blood DSP package + C CLAP shim (`tools/modal_shim.c.in`),
-builds the macOS `.clap` bundle, and prints the result path.
+builds the platform `.clap` (macOS bundle with Cocoa GUI; Linux shared object headless —
+use --no-gui on macOS too), and prints the result path.
 """
 import argparse
 import json
@@ -710,11 +711,45 @@ set -eu
 cd "$(dirname "$0")"
 BLOOD='__BLOOD__'
 "$BLOOD" build modalgong_plugin --emit staticlib -o libmgplugin.a
-cc -O2 -std=c11 -Wall -Wextra -c shim.c -I'__CLAP_INC__' -o shim.o
-cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
-mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
-cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
-cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+UNAME=$(uname -s)
+CLAP_INC='__CLAP_INC__'
+if [ "$UNAME" = "Darwin" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
+  cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+  cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+elif [ "$UNAME" = "Linux" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p dist
+  cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+else
+  echo "Unsupported platform: $UNAME" >&2
+  exit 1
+fi
+printf 'Built %s\\n' 'dist/__NAME__.clap'
+'''
+
+BUILD_TEMPLATE_GUI = '''#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+BLOOD='__BLOOD__'
+"$BLOOD" build modalgong_plugin --emit staticlib -o libmgplugin.a
+UNAME=$(uname -s)
+CLAP_INC='__CLAP_INC__'
+if [ "$UNAME" = "Darwin" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"$CLAP_INC" -o shim.o
+  cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
+  mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
+  cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+  cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+elif [ "$UNAME" = "Linux" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p dist
+  cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+else
+  echo "Unsupported platform: $UNAME" >&2
+  exit 1
+fi
 printf 'Built %s\\n' 'dist/__NAME__.clap'
 '''
 
@@ -730,7 +765,12 @@ def main():
                     help="seconds from clip start where the strike/hit begins")
     ap.add_argument("--modes", type=int, default=64)
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-gui", action="store_true")
     args = ap.parse_args()
+    on_linux = sys.platform.startswith("linux")
+    no_gui = args.no_gui or on_linux
+    if on_linux and not args.no_gui:
+        print("Linux: Cocoa GUI is macOS-only; building a headless plugin")
 
     data = fit_modes(args.target, args.strike, args.modes)
     n_modes = len(data["freq"])
@@ -790,17 +830,18 @@ def main():
     open(os.path.join(proj, "Info.plist"), "w").write(
         sub(PLIST_TEMPLATE, __NAME__=args.name, __ID__=args.id, __DISPLAY__=args.display))
     # Copy the Cocoa GUI implementation and embed the ray-traced hero image.
-    shutil.copyfile(os.path.join(HERE, "modal_gui.h"), os.path.join(proj, "modal_gui.h"))
-    shutil.copyfile(os.path.join(HERE, "modal_gui.m"), os.path.join(proj, "gui.m"))
-    hero_path = os.path.join(REPO, "assets", "modal_gong_hero.jpg")
-    hero_bytes = open(hero_path, "rb").read() if os.path.exists(hero_path) else b""
-    with open(os.path.join(proj, "hero_image.h"), "w") as hf:
-        hf.write("static const unsigned char kHeroPng[] = {\n")
-        for i in range(0, len(hero_bytes), 24):
-            hf.write("  " + ",".join(str(b) for b in hero_bytes[i:i + 24]) + ",\n")
-        if not hero_bytes:
-            hf.write("  0\n")
-        hf.write("};\nstatic const unsigned long kHeroPngLen = %du;\n" % len(hero_bytes))
+    if not no_gui:
+        shutil.copyfile(os.path.join(HERE, "modal_gui.h"), os.path.join(proj, "modal_gui.h"))
+        shutil.copyfile(os.path.join(HERE, "modal_gui.m"), os.path.join(proj, "gui.m"))
+        hero_path = os.path.join(REPO, "assets", "modal_gong_hero.jpg")
+        hero_bytes = open(hero_path, "rb").read() if os.path.exists(hero_path) else b""
+        with open(os.path.join(proj, "hero_image.h"), "w") as hf:
+            hf.write("static const unsigned char kHeroPng[] = {\n")
+            for i in range(0, len(hero_bytes), 24):
+                hf.write("  " + ",".join(str(b) for b in hero_bytes[i:i + 24]) + ",\n")
+            if not hero_bytes:
+                hf.write("  0\n")
+            hf.write("};\nstatic const unsigned long kHeroPngLen = %du;\n" % len(hero_bytes))
     blood_bin = os.environ.get("BLOOD")
     if not blood_bin:
         for cand in (os.path.expanduser("~/.local/bin/blood"),
@@ -812,7 +853,8 @@ def main():
         blood_bin = shutil.which("blood") or "blood"
     clap_inc = os.environ.get("SOUNDMATCH_CLAP_INCLUDE",
                               os.path.join(REPO, "vendor", "clap", "include"))
-    build_sh = sub(BUILD_TEMPLATE, __BLOOD__=blood_bin, __CLAP_INC__=clap_inc, __NAME__=args.name)
+    build_tpl = BUILD_TEMPLATE if no_gui else BUILD_TEMPLATE_GUI
+    build_sh = sub(build_tpl, __BLOOD__=blood_bin, __CLAP_INC__=clap_inc, __NAME__=args.name)
     build_path = os.path.join(proj, "build.sh")
     open(build_path, "w").write(build_sh)
     os.chmod(build_path, 0o755)

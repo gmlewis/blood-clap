@@ -90,10 +90,10 @@ test "build_project produces valid DAWproject XML" {
         let mxml_path = td.join("metadata.xml")?
         std.sys.write_text(pxml_path, built.project_xml)?
         std.sys.write_text(mxml_path, built.metadata_xml)?
-        let xsd_dir = "/Users/glenn/src/github.com/bitwig/dawproject"
+        let xsd_dir = std.sys.Env.var("DAWPROJECT_XSD_DIR") ?? ""
         let have_xsd = try { std.sys.Fs.exists("$xsd_dir/Project.xsd")? } catch { std.sys.IoError { .. } => false }
         if have_xsd {
-            let c1 = std.sys.command("/usr/bin/xmllint")
+            let c1 = std.sys.command("xmllint")
             std.sys.arg(mut c1, "--noout")
             std.sys.arg(mut c1, "--schema")
             std.sys.arg(mut c1, "$xsd_dir/Project.xsd")
@@ -110,7 +110,7 @@ test "build_project produces valid DAWproject XML" {
                 std.sys.IoError { .. } => false
             }
             assert ok1
-            let c2 = std.sys.command("/usr/bin/xmllint")
+            let c2 = std.sys.command("xmllint")
             std.sys.arg(mut c2, "--noout")
             std.sys.arg(mut c2, "--schema")
             std.sys.arg(mut c2, "$xsd_dir/MetaData.xsd")

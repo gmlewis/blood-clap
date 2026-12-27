@@ -223,12 +223,15 @@ fn scan_plugins(mut s: AppState) needs { std.sys.Env, std.sys.Fs } {
         .Some(home) => {
             if !home.is_empty() {
                 scan_dir(mut found, "$home/Library/Audio/Plug-Ins/CLAP", 0u32)
+                scan_dir(mut found, "$home/.clap", 0u32)
                 scan_dir(mut found, "$home/Documents/SoundMatch", 4u32)
             }
         }
         .None => (),
     }
     scan_dir(mut found, "/Library/Audio/Plug-Ins/CLAP", 0u32)
+    scan_dir(mut found, "/usr/lib/clap", 1u32)
+    scan_dir(mut found, "/usr/local/lib/clap", 1u32)
     found.sort()
     s.bundle_paths.clear()
     s.bundle_labels.clear()
@@ -772,7 +775,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                v.text("side_hint", "Searches ~/Library/Audio/Plug-Ins/CLAP, /Library/Audio/Plug-Ins/CLAP, CLAP_PATH, and ~/Documents/SoundMatch.", muted)
+                v.text("side_hint", "Searches ~/.clap, /usr/lib/clap, /usr/local/lib/clap, ~/Library/Audio/Plug-Ins/CLAP, /Library/Audio/Plug-Ins/CLAP, CLAP_PATH, and ~/Documents/SoundMatch.", muted)
             }
 
             // Main column

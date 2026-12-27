@@ -622,3 +622,55 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   (com.soundmatch.scoretodaw, executable `scoretodaw`).
 - **Result**: `~/Downloads/mary-did-you-know.dawproject` generated from the 5
   `~/Downloads/mary-did-you-know-page-*.jpg` photos with deepseek-v4.1-flash:1214-cloud.
+
+## Linux port (verified on glenn-OMEN-875, Linux Mint 22.3 / Ubuntu 24.04 x86-64)
+
+- **Toolchain**: remote has Blood 0.0.24 at `~/.local/bin/blood` (non-interactive ssh needs
+  `export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"`), GCC 13 / Clang, Python 3.12 with
+  numpy, `libasound2-dev`, `ffmpeg`, `xvfb-run`, `xmllint`, `zip`, `curl`. `clap-validator`
+  installed remotely via `cargo install --git https://github.com/free-audio/clap-validator
+  --locked` (`~/.cargo/bin`). Local macOS Blood was 0.0.23 during early work, 0.0.24/0.0.25
+  later; tests pass on 0.0.24 (remote) and 0.0.25 (local).
+- **Sync**: `rsync -az --delete --exclude '.git' --exclude '*.app' --exclude '/soundmatch'
+  --exclude '/clap_harness' --exclude '/scoretodaw_app' --exclude '__pycache__' --exclude
+  '*.o' --exclude '*.a' ~/src/learn-clap-blood/rl-clap/ glenn-OMEN-875:src/learn-clap-blood/`.
+- **Plugin output layout**: macOS `.clap` is a bundle directory
+  (`Foo.clap/Contents/MacOS/Foo`); Linux `.clap` is a shared object file (`dist/Foo.clap`,
+  built `-fPIC`, linked `cc -shared -Wl,--whole-archive lib*.a -Wl,--no-whole-archive shim.o
+  -lm -ldl -lpthread`; `clap_entry` resolves directly via `dlopen`). All four plugin types
+  (SoundMatch-generated, ModalGong, Chimes, Handbell) pass `clap_host`/`modal_host` and
+  `clap-validator` 35/44 0 failed on Linux. `blood test -k soundmatch` (22), `-k scoretodaw`
+  (5), `-k clap_harness` (2) all pass on Linux (0.0.24); same on local macOS (0.0.25).
+- **SoundMatch codegen** (`src/codegen.blood`): generated `build.sh` detects `uname -s`:
+  Darwin keeps the bundle/`-dynamiclib` route; Linux uses `-fPIC` shim + `cc -shared
+  -Wl,--whole-archive ... -o dist/<Name>.clap`. `codegen_tests.blood` asserts `res.bundle`
+  exists (works for dir or file). `src/io.blood` non-WAV conversion tries `/usr/bin/afconvert`
+  then `ffmpeg -i ... -ac 1 -c:a pcm_s16le`; playback picks `/usr/bin/afplay`, then
+  `/usr/bin/pw-play`, `/usr/bin/ffplay`, else `aplay` (`play_file` now needs `std.sys.Fs`).
+  Verified Linux MP3 target load (`KeyboardPlay` ref) via `train_cli` + export.
+- **Modal generators** (`tools/modal_gong.py`, `modal_chimes.py`, `modal_handbell.py`):
+  build templates are platform-aware (`uname -s` Darwin/Linux branches; Linux always compiles
+  shim with `-DMG_NO_GUI`, skips gui.m/Cocoa frameworks). `modal_gong.py` gained `--no-gui`.
+  Generators detect `sys.platform.startswith("linux")` and force effective `no_gui` (print a
+  notice); GUI copy/heros skipped on Linux. Generated build.sh has both branches so a source
+  project can be moved across OSes.
+- **Validation/install scripts**: `tools/validate_plugin.sh` (SoundMatch) and new
+  `tools/validate_modal.sh` (modal) accept either a macOS bundle dir or Linux `.clap` file,
+  compile hosts with `-lm -ldl`, and run `clap-validator` if present. `tools/install_plugin.sh`
+  picks `~/Library/Audio/Plug-Ins/CLAP` on Darwin and `~/.clap` on Linux (remote scp arg stays
+  macOS).
+- **CLAP Harness host engine** (`harness/host_engine.c`): refactored plugin processing into
+  `hx_render_block(float*, frames)`; macOS keeps AudioQueue callback; Linux uses ALSA
+  (`snd_pcm_open("default")`, `snd_pcm_set_params(FLOAT_LE, RW_INTERLEAVED, 2, rate, 1,
+  50000us)`, pthread loop writing 512-frame stereo floats, `snd_pcm_recover` on error, stop via
+  `g_audio_stop` + join/close). `harness/package.blood` adds `linux: Link { libs: ["asound"] }`.
+  `hx_gui_supported/toggle` are Apple-only (return 0/-1 on Linux; host GUI is Cocoa).
+  Plugin scan adds `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`. `host_engine.c` uses
+  `nanosleep` (not `usleep`, hidden by `_POSIX_C_SOURCE 200809L`). Smoke-tested on Linux with
+  `ALSA_CONFIG_PATH` null PCM: loads Handbell plugin, starts audio, note peak 0.584, 0 errors.
+- **Linux desktop UI caveat**: `blood build soundmatch.main`, `clap_harness.main`, and
+  `scoretodaw.main` all compile on Linux, but `pkg/ui` Linux runtime requires wgpu-native v29
+  headers/libs ("built without the wgpu-native v29 renderer"); desktop apps remain macOS-first
+  and were not GUI-run on Linux. `~/.clap` already exists on the remote box (Dexed, u-he).
+- **README updated**: platform support table, Linux requirements/headless plugin builds,
+  ffmpeg/pw-play/ffplay fallbacks, validate_modal.sh/install paths, Blood 0.0.24/0.0.25 noted.
