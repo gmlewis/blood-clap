@@ -1,7 +1,7 @@
 # AGENTS.md — technical notes
 
 `blood-clap` is a Blood-language repo containing cross-platform CLAP 1.2.2 synthesizer plugins
-(Modal Gong, Orchestral Chimes, Handbell Choir) plus macOS desktop tools (SoundMatch, CLAP
+(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box) plus macOS desktop tools (SoundMatch, CLAP
 Harness, ScoreToDAW). Plugin DSP is Blood; CLAP ABI shims are C; plugin GUIs are Cocoa on macOS
 and a Blood `pkg/ui` helper on Linux.
 
@@ -18,9 +18,10 @@ blood build clap_harness.main -o clap_harness
 blood build scoretodaw.main -o scoretodaw_app
 tools/build_apps.sh
 
-tools/build_modal_plugins.sh   # all three modal plugins -> ~/Documents/SoundMatch
+tools/build_modal_plugins.sh   # all four modal plugins -> ~/Documents/SoundMatch
 blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_musicbox.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch   # uses assets/modal_gong_fit.json
 blood run tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # add --no-gui for headless builds or --no-build to only generate the project
@@ -168,7 +169,7 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
   `ui.app`, `ui.desktop` with `allow_ffi: true`. Local workspace deps refuse `allow_callbacks`;
   plain `allow_ffi: true` suffices. `tools/package.blood` (`name: "tools"`, `src: "."`) is a
   Blood-only package of standalone generator mains (`tools.modal_gong.main`,
-  `tools.modal_chimes.main`, `tools.modal_handbell.main`) with the same caps.
+  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`) with the same caps.
 - Tests needing files/processes use `provide { std.sys.Host } { ... }`. Non-entry mains should
   put needs on a private `fn run() needs { ... }` called inside `provide { std.sys.Host } { run() }`;
   putting needs directly on a non-entry main can force every Host capability.
@@ -256,14 +257,15 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 ## Modal plugins (shared)
 
 Generators are pure Blood scripts in the `tools` workspace package (`tools/package.blood`):
-`tools/modal-gong.blood`, `tools/modal-chimes.blood`, `tools/modal-handbell.blood`, sharing
+`tools/modal-gong.blood`, `tools/modal-chimes.blood`, `tools/modal-handbell.blood`,
+`tools/modal-musicbox.blood`, sharing
 `tools/modal-common.blood` and `tools/modal-linux-gui.blood`, run via
 `blood run tools.modal_gong.main -- ...` etc. Generated-file templates live in
 `tools/templates/*.in` (`modal_*_plugin.blood.in`, `package.blood.in`, `info.plist.in`,
 `build.sh.in`, `build_gui.sh.in`); shared C shim template `tools/modal_shim.c.in`; Cocoa GUI
-`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`; Linux GUI backend
+`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`; Linux GUI backend
 `tools/modal_gui_linux.c` + helper package `modal_gui_linux/`; staging helper
-`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all three. Artwork
+`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all four. Artwork
 renderers (`tools/make_*.py`, `make_icons.py`, `make_blood_clap_mascot.py`) remain Python +
 numpy/Pillow and are optional (outputs checked in).
 
@@ -294,7 +296,7 @@ numpy/Pillow and are optional (outputs checked in).
     -lpthread -o dist/<Name>.clap`.
 - **Linux Blood `pkg/ui` GUI**:
   - `modal_gui_linux/main.blood` is a Blood `pkg/ui` helper executable. It reads
-    `MODAL_GUI_NPARAMS` (14 chimes/15 gong/18 handbell), `MODAL_GUI_DIR`, optional
+    `MODAL_GUI_NPARAMS` (14 chimes/15 gong/16 music box/18 handbell), `MODAL_GUI_DIR`, optional
     `MODAL_GUI_HERO` (1040×660 raw RGBA). A custom Runner loop uploads hero via
     `ui.WindowHost.image(handle,...)` from `Runner.window_handle`, draws a 3-column knob grid
     with custom `paint_knob` canvas and Cocoa-equivalent value formatters, artwork click +
@@ -325,7 +327,7 @@ numpy/Pillow and are optional (outputs checked in).
     `BLOOD_CC` is unset; if build fails or `--no-gui`, generators fall back to headless.
   - Raw hero assets `assets/*_hero.rgba` are 1040×660 RGBA (2.7 MB each), derived from the
     hero JPEGs with Pillow.
-  - Validation: `tests/modal_host.c` adapts to 14/15/18 params (audio, stereo, hold, note-off
+  - Validation: `tests/modal_host.c` adapts to 14/15/16/18 params (audio, stereo, hold, note-off
     damping, params, state MGP1, preset-load); `tools/validate_modal.sh` compiles it with
     `-lm -ldl` and runs `clap-validator`. `tools/validate_modal_gui.sh` compiles
     `tests/gui_host_linux.c` (`-lX11 -lm -ldl`) and under `xvfb-run` creates a parent X11
@@ -356,7 +358,7 @@ numpy/Pillow and are optional (outputs checked in).
   Info.plist,build.sh,modal_fit.json}`. The shipped gong's original fitted mode table is
   checked in at `assets/modal_gong_fit.json` (64 modes, `sr=48000`, `strike_t=0.56`,
   `root_hz=73.416`, `snr_db=8.14`; JSON fields `freq/oct/tau/a/b/gimL/greL/gimR/greR`). Running
-  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all three
+  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all four
   plugins. Short target window (~0.44 s) limits decay accuracy; an isolated hit and
   multi-window nonlinear fit improve fits.
 - **DSP**: 64 modes × 32 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
@@ -489,6 +491,56 @@ numpy/Pillow and are optional (outputs checked in).
   leather albedo. Foreground `toned` is stored linear (not gamma-encoded) before global
   tone-map+gamma. Golden PIL swirl arcs, warm front env panel; 2x render ~5 s.
 - **Validation**: `tools/validate_modal.sh` + `clap-validator` (35/44, 0 failed).
+
+### Music Box (`tools/modal-musicbox.blood`, `tools/musicbox_gui.m`)
+
+- **Bell model / fitted tables**: seven per-register modal tables from `assets/musicbox_fit.json`
+  (anchors at standard MIDI keys 48/60/72/84/95/96/108 = scientific C3–C8, corresponding to
+  the supplied Bitwig/DAW-labeled MusicBoxC2/C3/C4/C5/B5/C6/C7 recordings). Each anchor has
+  up to `N_MODES=112` slots; counts are [112, 94, 112, 89, 112, 91, 112] (`ANCHOR_COUNTS`,
+  `N_TABLE=784`, shared state bytes 196608). Fitting used true event-A audible onset
+  (`/tmp/mb-attack/summary.json` `eventA_audible_sample`) and event-B sample as a delayed
+  onset `delay=(B-A0)/48000`; a closed-form delayed-basis complex LS (`delayed_basis_solve`)
+  fits group-A modes (delay 0) and group-B modes (delay 0 or the anchor's event-B delay D) with ridge 1e-6,
+  then iteratively extracts residual modes and caps at 112 by amplitude*sqrt(tau). Classifier:
+  pre-B/post-B band energy ratio <0.15 => B; 4× cluster with ratio<0.60 splits at tau 0.20 s
+  (A slow / B fast); else A. Early pre-B slow-rise fundamentals (C2/C3) are matched by multiple
+  close components with a small ridge, not explicit attack envelopes.
+- **Template additions (`modal_musicbox_plugin.blood.in`)**: per-mode `TABLE_DELAY` and
+  `TABLE_RISE`; oscillators are held frozen (`if t_now <= delay + dt*0.5 { continue }`) until
+  their delayed onset so they do not decay during the silent pre-B gap, then start with phase
+  precompensated only by `-f/sr` (no delay phase shift). `TABLE_DELAY` boundary tolerance
+  `+dt*0.5` prevents one-sample activation jitter (critical for 8.4 kHz B modes). No broadband
+  click: asset `noise_gain=0`; the template still carries the optional SVF click code with
+  zero gain. 16 params: Volume, Tune, Brightness, Decay, Release, Attack, Pluck, Pluck Tone,
+  Shimmer, Stretch, Tone, Drive, Width, Sway Rate, Sway Depth, Room. `Pluck` scales event-B
+  modes (`0.5+p`), `Pluck Tone` tilts their high-frequency gain (±6 dB/oct slope around 0.5),
+  `Shimmer` scales partner (satellite-line) modes (`0.25+1.5p`, default 1.0 at .5),
+  `Stretch` scales partial ratios vs fundamental (`0.85+0.30p`), Sway Depth drives the
+  handbell-derived projection/stereo swirl with fixed tone-sweep/Doppler/phase constants,
+  Tone=1 bypass, Drive=0 bypass, Room=0 dry. Defaults: Volume .5, Tune .5, Bright .5, Decay
+  .5, Release .72, Attack 0, Pluck .5, Pluck Tone .5, Shimmer .5, Stretch .5, Tone 1, Drive
+  0, Width .5, Sway Rate .5, Sway Depth 0, Room 0.
+- **Measured match (defaults, velocity 1)**: waveform correlation C2 .9950, C3 .9943, C4
+  .9971, C5 .9948, B5 .9948, C6 .9915, C7 .9939; L/R .986–.996; spectral cosine .9952–.9982;
+  RMS ratio .998–1.005; peak ratio .79–.96 (B5 peak is the first event-B sample; rise ramp
+  softens it); attack-window RMS within ~1–13% through 0.2 s; stereo L/R correlation .940–.983
+  vs recording .931–.977. CPU ~1.8% one core for one voice (5 s render including startup), 6.1% for 8 voices, 23.7% for 32 voices; a post-`delay_end` fast mode loop avoids per-mode delay/rise gates after the first ~70 ms. `delay_end` is stored per voice and set to max(delay+rise)+1 ms in `note_on`.
+- **Asset format additions**: per mode `delay` (seconds) and `rise`; anchors carry
+  `noise_fc/q/slow/gain` (gain0). Exporter subtracts one-sample phase prep only (no delay
+  term because template freezes oscillator); partner flag marks all weaker modes within 4.5%
+  frequency clusters. `AMP_SCALE=4.48`, `MODAL_GAIN=.30`.
+- **GUI** (`tools/musicbox_gui.m`): 1040×660 hero window with ray-traced walnut music box,
+  brass comb/tines, pinned cylinder, gear, winding key (`tools/make_musicbox_hero.py` →
+  `assets/musicbox_hero.png/.jpg` 2080×1320, `.rgba` 1040×660). 16 knobs in compact 3×6 grid
+  (radius 23, top 92, row spacing 72), Room centered on last row; title "MUSIC BOX" /
+  "COMB & TINE SYNTHESIZER"; TEST · PLUCK C4 (key60) + clicking artwork; ripple rings.
+  Linux helper `modal_gui_linux/main.blood` dispatches `MODAL_GUI_NPARAMS==16` to kind
+  `musicbox` with title/subtitle/16 param defaults/formatters and `PLUCK C4` test hint (unique
+  count avoids the shared np==14/15/18 branches).
+- **Validation**: `blood check`, `tools/validate_modal.sh` modal_host ALL CHECKS (16 params,
+  key38 polyphony/release/stereo/state/preset). `clap-validator` optional (not installed on
+  PATH in this session; skipped by script).
 
 ## CLAP Harness app (`harness/`)
 
