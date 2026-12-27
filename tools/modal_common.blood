@@ -1,0 +1,490 @@
+/// Shared helpers for the Blood modal plugin generators (`tools.modal_gong`,
+/// `tools.modal_chimes`, `tools.modal_handbell`): path/env/process utilities, f32/f64
+/// formatting matching the previous Python output, template substitution, JSON pretty
+/// printing, and hero-image header embedding.
+namespace tools.modal_common
+
+pub struct CmdResult {
+    pub ok: bool
+    pub code: u8
+    pub output: str
+}
+
+pub fn say(msg: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(msg)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn say_err(msg: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+    true
+}
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+pub fn expand_user(p: str) -> str needs { std.sys.Env } {
+    if p == "~" {
+        return home_dir()
+    }
+    if p.starts_with("~/") {
+        return "${home_dir()}${p[1..].clone()}"
+    }
+    p.clone()
+}
+
+pub fn join_path(a: str, b: str) -> str {
+    if b.starts_with("/") { return b.clone() }
+    if a.len() == 0u64 { return b.clone() }
+    if a.byte(a.len() - 1u64) == '/' { return "$a$b" }
+    "$a/$b"
+}
+
+pub fn parent_dir(p: str) -> Option<str> {
+    if p.len() == 0u64 || p == "/" { return .None }
+    let i = p.len()
+    while i > 0u64 {
+        i -= 1u64
+        if p.byte(i) == '/' {
+            if i == 0u64 { return .Some("/") }
+            return .Some(p[0..i].clone())
+        }
+    }
+    .None
+}
+
+/// Absolute, lexically normalized path (like Python `os.path.abspath(os.path.expanduser(p))`).
+pub fn abs_path(p: str) -> str needs { std.sys.Env } {
+    let ex = expand_user(p)
+    let full = if ex.starts_with("/") {
+        ex
+    } else {
+        let cwd = std.sys.Env.var("PWD") ?? "."
+        if cwd.len() == 0u64 { "/$ex" } else { "$cwd/$ex" }
+    }
+    std.path.normalize(full)
+}
+
+pub fn find_repo_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let start = std.sys.Env.var("PWD") ?? "."
+    if start.len() == 0u64 { return .None }
+    let cur = std.path.normalize(start)
+    let marker = "tools/templates/package.blood.in"
+    let dir = cur
+    while true {
+        if is_file("$dir/$marker") { return .Some(dir) }
+        match parent_dir(dir) {
+            .Some(parent) => {
+                if parent == dir { return .None }
+                dir = parent
+            }
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+pub fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(st) => match st.kind {
+            .File => true,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(st) => match st.kind {
+            .Dir => true,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    match stat_opt(path) {
+        .Some(st) => st.mode & 0o111u16 != 0u16,
+        .None => false,
+    }
+}
+
+pub fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn read_bytes_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+pub fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn make_dir_all(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn copy_file(from: str, to: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.copy_file(from, to)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn run_shell(script: str, cwd: str) -> CmdResult needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    if cwd.len() > 0u64 { std.sys.in_dir(mut cmd, cwd) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return CmdResult { ok: false, code: 1u8, output: "" },
+    }
+    let code: u8 = match out.status {
+        .Code { code } => code,
+        .Signal { number } => if number == 0u8 { 0u8 } else { 128u8 },
+        .Unknown => 1u8,
+    }
+    let combined = if out.stderr.len() > 0u64 {
+        "${out.stdout}${out.stderr}"
+    } else {
+        out.stdout
+    }
+    CmdResult { ok: code == 0u8, code, output: combined }
+}
+
+pub fn chmod_exec(path: str) -> bool needs { std.sys.Process } {
+    let q = std.os.shell_quote(path)
+    let r = run_shell("chmod 755 $q", "")
+    r.ok
+}
+
+pub fn resolve_blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("BLOOD") {
+        .Some(v) => if v.len() > 0u64 { return v },
+        .None => {},
+    }
+    let home = home_dir()
+    let c1 = "$home/.local/bin/blood"
+    if is_file(c1) { return c1 }
+    let c2 = "$home/.blood/bin/blood"
+    if is_file(c2) { return c2 }
+    match std.sys.which("blood", std.sys.WhichMode.BinaryOnly) {
+        .Some(v) => v,
+        .None => "blood",
+    }
+}
+
+pub fn resolve_clap_inc(repo: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("SOUNDMATCH_CLAP_INCLUDE") {
+        .Some(v) => v,
+        .None => join_path(repo, "vendor/clap/include"),
+    }
+}
+
+pub fn is_linux() -> bool {
+    std.os.linux()
+}
+
+/// Python `f"{v:.9g}"` followed by the generator's `.0` normalization, then the exponent
+/// rewritten as `e+N` / `e-N` (no leading zero).
+pub fn fmt_g9(v: f64) -> str {
+    let a = if v < 0.0 { -v } else { v }
+    if a < 1.0e-14 { return "0.0" }
+    let neg = v < 0.0
+    let sci = std.text.fmt_f64_sci(a, 8u64)
+    let epos = sci.find("e") ?? 0u64
+    let mant = sci[0..epos].clone()
+    let digits_all = mant.replace(".", "")
+    let p_all = digits_all.len()
+    let p = trim_digits(digits_all, p_all)
+    let digits = digits_all[0..p].clone()
+    let exp_str = sci[epos + 1u64..].clone()
+    let e: i64 = std.num.parse_i64(exp_str) ?? 0i64
+    let out = ""
+    if neg { out.push("-") }
+    if e >= -4i64 && e < 9i64 {
+        if e >= 0i64 {
+            let ei = e.to_u64()
+            if p <= ei + 1u64 {
+                out.push(digits)
+                let k = p
+                while k < ei + 1u64 {
+                    out.push("0")
+                    k += 1u64
+                }
+            } else {
+                out.push(digits[0..ei + 1u64].clone())
+                out.push(".")
+                out.push(digits[ei + 1u64..p].clone())
+            }
+        } else {
+            out.push("0.")
+            let z = (-e - 1i64).to_u64()
+            let k = 0u64
+            while k < z {
+                out.push("0")
+                k += 1u64
+            }
+            out.push(digits)
+        }
+    } else {
+        out.push(digits[0..1u64].clone())
+        if p > 1u64 {
+            out.push(".")
+            out.push(digits[1u64..p].clone())
+        }
+        out.push("e")
+        if e >= 0i64 { out.push("+") } else { out.push("-") }
+        let ae = if e < 0i64 { -e } else { e }
+        out.push(std.text.show(ae))
+    }
+    if !out.contains(".") {
+        let ep = out.find("e") ?? out.len()
+        let tail = out[ep..].clone()
+        let head = out[0..ep].clone()
+        return "${head}.0${tail}"
+    }
+    out
+}
+
+fn trim_digits(digits: str, plen: u64) -> u64 {
+    let p = plen
+    while p > 1u64 && digits.byte(p - 1u64) == '0' {
+        p -= 1u64
+    }
+    p
+}
+
+/// Generator f32 literal text: 9 significant digits, `.0` when integral, `e+N` exponents.
+pub fn fmt_f32(v: f64) -> str {
+    fmt_g9(v)
+}
+
+pub fn array_text(vals: [f64], per_line: u64) -> str {
+    let out = ""
+    let n = vals.len()
+    let i = 0u64
+    while i < n {
+        out.push("    ")
+        let end = if i + per_line < n { i + per_line } else { n }
+        let k = i
+        while k < end {
+            if k > i { out.push(", ") }
+            out.push(fmt_f32(vals[k]))
+            k += 1u64
+        }
+        if end < n { out.push(",") }
+        if end < n { out.push("\n") }
+        i = end
+    }
+    out
+}
+
+pub fn param_names_text(names: [str], per_line: u64) -> str {
+    let out = ""
+    let n = names.len()
+    let i = 0u64
+    while i < n {
+        out.push("    ")
+        let end = if i + per_line < n { i + per_line } else { n }
+        let k = i
+        while k < end {
+            if k > i { out.push(", ") }
+            out.push("\"")
+            out.push(names[k])
+            out.push("\"")
+            k += 1u64
+        }
+        if end < n { out.push(",") }
+        if end < n { out.push("\n") }
+        i = end
+    }
+    out
+}
+
+/// C shim parameter-name table (`"one", "two"` one per line, 7 names/line by default).
+pub fn param_names_c(names: [str]) -> str {
+    let out = ""
+    let n = names.len()
+    let i = 0u64
+    while i < n {
+        out.push("   ")
+        let end = if i + 7u64 < n { i + 7u64 } else { n }
+        let k = i
+        while k < end {
+            if k > i { out.push(", ") }
+            out.push("\"")
+            out.push(names[k])
+            out.push("\"")
+            k += 1u64
+        }
+        if end < n { out.push(",") }
+        if end < n { out.push("\n") }
+        i = end
+    }
+    out
+}
+
+pub fn defaults_c(defaults: [f64]) -> str {
+    let out = ""
+    let n = defaults.len()
+    let i = 0u64
+    while i < n {
+        out.push("    ")
+        let end = if i + 6u64 < n { i + 6u64 } else { n }
+        let k = i
+        while k < end {
+            if k > i { out.push(", ") }
+            out.push(std.text.fmt_f64_fixed(defaults[k], 6u64))
+            k += 1u64
+        }
+        if end < n { out.push(",") }
+        if end < n { out.push("\n") }
+        i = end
+    }
+    out
+}
+
+/// Python `repr(float)`-style text (at least two exponent digits, signed exponent).
+pub fn json_f64(v: f64) -> str {
+    let s = std.text.show(v)
+    let ep = s.len()
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 'e' {
+            ep = i
+            break
+        }
+        i += 1u64
+    }
+    if ep >= s.len() { return s }
+    let mant = s[0..ep].clone()
+    let sign = s.byte(ep + 1u64).to_u32()
+    let exp = s[ep + 2u64..].clone()
+    if exp.len() == 1u64 { "${mant}e${std.text.from_scalar(sign)}0${exp}" } else { s }
+}
+
+/// Python `json.dumps(list, indent=1)`-compatible numeric array.
+pub fn pretty_array(vals: [f64]) -> str {
+    let out: str = "[\n"
+    let n = vals.len()
+    let k = 0u64
+    while k < n {
+        out.push("  ")
+        out.push(json_f64(vals[k]))
+        if k + 1u64 < n { out.push(",") }
+        out.push("\n")
+        k += 1u64
+    }
+    out.push(" ]")
+    out
+}
+
+pub fn subst(text: str, key: str, val: str) -> str {
+    text.replace(key, val)
+}
+
+pub fn substitute_all(tpl: str, keys: [str], vals: [str]) -> str {
+    let out = tpl.clone()
+    let i = 0u64
+    while i < keys.len() && i < vals.len() {
+        out = out.replace(keys[i], vals[i])
+        i += 1u64
+    }
+    out
+}
+
+/// Writes `hero_image.h` with a 24-bytes-per-line unsigned char array, matching the
+/// previous generators (empty array with a single `0` when the source image is missing).
+pub fn write_hero_header(proj: str, hero_path: str) -> bool needs { std.sys.Fs } {
+    let bytes: Vec<u8> = match read_bytes_opt(hero_path) {
+        .Some(b) => b,
+        .None => Vec.new<u8>(),
+    }
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 5u64 + 256u64)
+    out.push_str("static const unsigned char kHeroPng[] = {\n")
+    let n = bytes.len()
+    if n == 0u64 {
+        out.push_str("  0\n")
+    } else {
+        let i = 0u64
+        while i < n {
+            out.push_str("  ")
+            let end = if i + 24u64 < n { i + 24u64 } else { n }
+            let k = i
+            while k < end {
+                out.push_u64(bytes[k].to_u64())
+                out.push_byte(',')
+                k += 1u64
+            }
+            out.push_byte('\n')
+            i = end
+        }
+    }
+    out.push_str("};\nstatic const unsigned long kHeroPngLen = ")
+    out.push_u64(n)
+    out.push_str("u;\n")
+    let text = std.text.from_utf8_slice(out.view_of()) ?? ""
+    write_text(join_path(proj, "hero_image.h"), text)
+}
+
+pub fn tail_lines(text: str, max_lines: u64) -> str {
+    let trimmed = text.trim_end()
+    if trimmed.len() == 0u64 { return "" }
+    let all = trimmed.lines()
+    let n = all.len()
+    if n <= max_lines { return trimmed.clone() }
+    let start = n - max_lines
+    let out = ""
+    let k = start
+    while k < n {
+        if k > start { out.push("\n") }
+        out.push(all[k])
+        k += 1u64
+    }
+    out
+}

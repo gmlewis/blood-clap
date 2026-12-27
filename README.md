@@ -16,7 +16,7 @@ synthesizer plugins** and **macOS desktop music tools**.
 | C host validators (`tests/modal_host.c`, `tests/clap_host.c`, `clap-validator`) | Supported | Supported |
 
 **CLAP plugins are the cross-platform part of this repo.** The three source-generated modal
-plugins are built by Python generators under `tools/` (Blood DSP + C CLAP shim + GUI), and the
+plugins are built by Blood generators under `tools/` (Blood DSP + C CLAP shim + GUI), and the
 Linux GUI is a Blood `pkg/ui` helper embedded into the host X11 window. See
 [Building the modal CLAP plugins](#building-the-modal-clap-plugins-macos-and-linux) and
 [Linux Blood UI plugin GUI](#linux-blood-ui-plugin-gui). The desktop apps are macOS-first and
@@ -67,14 +67,14 @@ blood build scoretodaw.main -o scoretodaw_app
 ```sh
 # Build ALL THREE modal plugins into ~/Documents/SoundMatch:
 tools/build_modal_plugins.sh
-# ...or build them individually (Modal Gong uses the checked-in fit table):
-python3 tools/modal_chimes.py   --out ~/Documents/SoundMatch
-python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
-python3 tools/modal_gong.py     --out ~/Documents/SoundMatch
-# re-fit Modal Gong from a new recording instead (needs numpy):
-python3 tools/modal_gong.py path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
+# ...or build them individually with Blood (Modal Gong uses the checked-in fit table):
+blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
+blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch
+# re-fit Modal Gong from a new recording instead (pure Blood; --release is faster):
+blood run --release tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # optional: headless build
-python3 tools/modal_handbell.py --out /tmp/out --no-gui
+blood run tools.modal_handbell.main -- --out /tmp/out --no-gui
 # install locally (macOS ~/Library/Audio/Plug-Ins/CLAP; Linux ~/.clap)
 tools/install_plugin.sh ~/Documents/SoundMatch/HandbellChoir.source/dist/HandbellChoir.clap
 ```
@@ -205,19 +205,22 @@ even under Finder's minimal `PATH`.
 
 ## Modal Gong (modal-resonator CLAP synth)
 
-A dedicated modal synthesizer fitted from a short recording of a struck gong. The fitted
-64-mode table for the shipped gong is checked in as `assets/modal_gong_fit.json`, so anyone
-can rebuild the plugin from the repo with no recording and no `numpy`:
+A dedicated modal synthesizer fitted from a short recording of a struck gong. The generator
+is `tools/modal_gong.blood` (run with `blood run`). The fitted 64-mode table for the shipped
+gong is checked in as `assets/modal_gong_fit.json`, so anyone can rebuild the plugin from the
+repo with no recording:
 
 ```sh
-python3 tools/modal_gong.py --out ~/Documents/SoundMatch
+blood run tools.modal_gong.main -- --out ~/Documents/SoundMatch
 ```
 
 To re-fit from a recording instead, pass a gong WAV and the strike time (`--strike`, seconds
-from the start of the clip); `--save-fit` can write the resulting table into the repo:
+from the start of the clip); `--save-fit` can write the resulting table into the repo. The
+WAV fitter (WAV decoder, 131072-point FFT, peak picker, least-squares complex modal fit) is
+implemented in the same Blood script; `--release` is recommended for 64-mode fits:
 
 ```sh
-python3 tools/modal_gong.py path/to/gong-hit.wav \
+blood run --release tools.modal_gong.main -- path/to/gong-hit.wav \
   --out ~/Documents/SoundMatch --strike 0.56 --modes 64 \
   --save-fit assets/modal_gong_fit.json
 ```
@@ -253,7 +256,7 @@ tools/validate_modal.sh path/to/ModalGong.clap
 CLAP instrument built from tubular-bell physics, with a matching ray-traced UI:
 
 ```sh
-python3 tools/modal_chimes.py --out ~/Documents/SoundMatch
+blood run tools.modal_chimes.main -- --out ~/Documents/SoundMatch
 ```
 
 - 10 free-free tube bending modes (`β_n` roots → ratios 1, 2.756, 5.404, 8.933, 13.344,
@@ -279,11 +282,11 @@ A tuned cast-handbell modal synthesizer with simulated circular handbell swingin
 ringing):
 
 ```sh
-python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
+blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 ```
 
 - **Bell model**: 30 partial entries × split doublets = 60 modes × 8 voices, fitted to a C5
-  cast handbell; the parameter table is embedded in `tools/modal_handbell.py` (no audio input
+  cast handbell; the parameter table is embedded in `tools/modal_handbell.blood` (no audio input
   needed to build). The dominant partials are 3× (1570 Hz), 1× (523 Hz), and 2× (1046 Hz), with
   a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper partials (3.77×,
   4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus fast-decaying 11.5–28×
@@ -380,10 +383,10 @@ host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-o
   `~/.blood/bin/blood`, or on `PATH`; set `BLOOD` to override. The generated modal `build.sh`
   honours `BLOOD` at generation time and `SOUNDMATCH_CLAP_INCLUDE` for the CLAP include
   directory.
-- Linux extras: Python 3 (`numpy` is only needed to re-fit `modal_gong.py` from a WAV;
-  rebuilding from `assets/modal_gong_fit.json` needs no numpy); `libasound2-dev` for the CLAP
-  Harness host engine; `ffmpeg` for SoundMatch non-WAV decoding and `pw-play`/`ffplay`/`aplay`
-  for SoundMatch preview playback; `zip`, `curl`, and optional `xmllint` for ScoreToDAW.
+- Linux extras: `libasound2-dev` for the CLAP Harness host engine; `ffmpeg` for SoundMatch
+  non-WAV decoding and `pw-play`/`ffplay`/`aplay` for SoundMatch preview playback; `zip`,
+  `curl`, and optional `xmllint` for ScoreToDAW. The modal plugin generators and WAV fitter
+  are Blood scripts (`tools/*.blood`) and need no Python.
 - **Linux modal GUI extras**: wgpu-native v29 headers/libs (`webgpu/webgpu.h`,
   `webgpu/wgpu.h`, `libwgpu_native.so`), a Vulkan driver, the Wayland/XCB/xkbcommon/
   FreeType/HarfBuzz/Fontconfig development packages, and a `BLOOD_CC` wrapper that adds the
@@ -391,11 +394,10 @@ host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-o
   generators auto-use `~/.local/bin/wgpu-cc` if `BLOOD_CC` is unset. Clang 19+ is recommended;
   Clang 18 works via the checked-in `shaders_wgsl_fallback.inc` byte-array fallback for C23
   `#embed`. If the helper build fails, the Linux generators fall back to a headless plugin.
-- Python 3 for the modal generator scripts (`modal_chimes.py` and `modal_handbell.py` use only
-  the standard library; `modal_gong.py` uses only the standard library when rebuilding from a
-  fit JSON and needs `numpy` only when fitting a WAV). Re-running `tools/make_icons.py` or the
-  `tools/make_*_hero.py` ray tracers additionally needs Pillow (+ `numpy`); the generated `.icns`
-  and `assets/*_hero.jpg` files are already checked in.
+- Python 3 + Pillow + `numpy` are needed only for the optional artwork generators
+  (`tools/make_icons.py`, `tools/make_*_hero.py`, `tools/make_blood_clap_mascot.py`); the
+  generated `.icns`, `assets/*_hero.jpg`, and mascot files are already checked in. All modal
+  plugin generation and WAV fitting is pure Blood (`blood run tools.modal_*.main`).
 - Optional: Rust/Cargo + `clap-validator` for validator tests (`cargo install --git
   https://github.com/free-audio/clap-validator --locked`); `xmllint` + a `bitwig/dawproject`
   checkout for ScoreToDAW XSD validation.
@@ -442,14 +444,14 @@ tools/build_modal_plugins.sh                 # -> ~/Documents/SoundMatch
 tools/build_modal_plugins.sh --no-gui /tmp/out
 
 # or individually (no recording needed; Modal Gong reads assets/modal_gong_fit.json):
-python3 tools/modal_chimes.py   --out ~/Documents/SoundMatch
-python3 tools/modal_handbell.py --out ~/Documents/SoundMatch
-python3 tools/modal_gong.py     --out ~/Documents/SoundMatch
+blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
+blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch
 
 # headless (no Cocoa GUI) on macOS too:
-python3 tools/modal_chimes.py   --out /tmp/out --no-gui
-python3 tools/modal_handbell.py --out /tmp/out --no-gui
-python3 tools/modal_gong.py     --out /tmp/out --no-gui
+blood run tools.modal_chimes.main   -- --out /tmp/out --no-gui
+blood run tools.modal_handbell.main -- --out /tmp/out --no-gui
+blood run tools.modal_gong.main     -- --out /tmp/out --no-gui
 ```
 
 On Linux with wgpu-native configured, the generators build the Blood `pkg/ui` helper
@@ -585,17 +587,20 @@ tests/clap_host.c        standalone CLAP host harness for generated SoundMatch p
 tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell
 tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
 tools/
-  modal_gong.py          modal partial fitter + Blood/C/ObjC/macOS + Blood UI Linux generator
-  modal_chimes.py        tubular-bell chimes generator (Blood DSP + C shim + Cocoa/Blood UI)
+  package.blood          workspace member for the Blood modal generators (entry: module.main)
+  modal_common.blood     shared generator helpers (paths/process/formatting/templates)
+  modal_gong.blood       modal partial fitter + Blood/C/ObjC/macOS + Blood UI Linux generator
+  modal_chimes.blood     tubular-bell chimes generator (Blood DSP + C shim + Cocoa/Blood UI)
   chimes_gui.m           Orchestral Chimes Cocoa GUI (hero, 14 knobs, tube-click, Test)
   make_chimes_hero.py    ray-traced chimes stand + judge's gavel hero renderer
-  modal_handbell.py      handbell modal + gyratory swing generator (Cocoa/Blood UI)
+  modal_handbell.blood   handbell modal + gyratory swing generator (Cocoa/Blood UI)
   handbell_gui.m         Handbell Choir Cocoa GUI (hero, 18 knobs, Test)
   make_handbell_hero.py  ray-traced handbell + swirl arcs hero renderer
   modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
+  templates/             generated plugin/shim build templates (*.in)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
   modal_gui_linux.c      Linux CLAP GUI backend (spawns helper, X11 embed, IPC)
-  modal_linux_gui.py     builds/stages the Blood pkg/ui Linux helper for generators
+  modal_linux_gui.blood  builds/stages the Blood pkg/ui Linux helper for generators
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
   make_blood_clap_mascot.py  three hero medallions + glossy blood drop mascot renderer
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)

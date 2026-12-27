@@ -1,0 +1,419 @@
+/// Build the Handbell Choir CLAP instrument.
+///
+/// The modal table is fitted to a reference C5 handbell recording and paired with split
+/// doublets for natural warble. Each struck bell also rotates in a vertical circle away from
+/// the body, up, and back toward the player (gyratory ringing), producing directional-projection
+/// tremolo, spectral/timbral sweep, stereo swirl, and a very subtle Doppler pitch shift. Builds
+/// a macOS bundle with a Cocoa GUI, or a headless plugin with --no-gui (also automatic on Linux,
+/// where the output is a shared-object `.clap` file).
+///
+/// Usage:
+///   blood run tools.modal_handbell.main -- [--out DIR] [--name HandbellChoir]
+///       [--display "Handbell Choir"] [--id com.soundmatch.handbell-choir]
+///       [--no-gui] [--no-build]
+namespace tools.modal_handbell
+
+const PARAM_NAMES: [str; 18] = [
+    "Volume", "Tune", "Brightness", "Decay", "Release", "Attack",
+    "Strike", "Mallet Tone", "Shimmer", "Tone", "Drive", "Width",
+    "Swing Rate", "Swing Depth", "Tone Sweep", "Doppler", "Phase", "Room",
+]
+const PARAM_DEFAULTS: [f64; 18] = [
+    0.50, 0.50, 0.50, 0.50, 0.72, 0.35,
+    0.32, 0.50, 0.50, 0.95, 0.05, 0.50,
+    0.50, 0.30, 0.35, 0.25, 0.25, 0.18,
+]
+const N_VOICES: u64 = 8u64
+const STATE_BYTES: u64 = 65536u64
+const MODAL_GAIN: f64 = 0.30
+const PKG_NAME: str = "handbell_choir_plugin"
+const DESCRIPTION: str = "Tuned handbell choir modal synthesizer with gyratory ringing: directional tremolo, tone sweep, stereo swirl, and subtle Doppler."
+
+struct Modes {
+    ratio: Vec<f64>
+    oct: Vec<f64>
+    amp: Vec<f64>
+    tau: Vec<f64>
+    partner: Vec<f64>
+    detune: Vec<f64>
+    phase01: Vec<f64>
+    pan: Vec<f64>
+    beam: Vec<f64>
+    pmoff: Vec<f64>
+}
+
+struct Opts {
+    out: str
+    name: str
+    display: str
+    id: str
+    no_build: bool
+    no_gui: bool
+}
+
+fn default_opts() -> Opts {
+    Opts {
+        out: ""
+        name: "HandbellChoir"
+        display: "Handbell Choir"
+        id: "com.soundmatch.handbell-choir"
+        no_build: false
+        no_gui: false
+    }
+}
+
+fn usage() -> str {
+    "usage: tools.modal_handbell [--out DIR] [--name NAME] [--display DISPLAY] [--id ID]\n  [--no-gui] [--no-build]\n"
+}
+
+fn parse_opts(args: Vec<str>) -> Result<Opts, u8> needs { std.sys.Env, std.sys.Stdio } {
+    let o = default_opts()
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            let _ = tools.modal_common.say(usage())
+            return Result.Err(0u8)
+        } else if a == "--no-build" {
+            o.no_build = true
+        } else if a == "--no-gui" {
+            o.no_gui = true
+        } else if a == "--out" || a.starts_with("--out=") {
+            match flag_value(args, i, "--out") {
+                .Some(v) => { o.out = v; i = skip_eq(args, i) }
+                .None => return flag_missing("--out"),
+            }
+        } else if a == "--name" || a.starts_with("--name=") {
+            match flag_value(args, i, "--name") {
+                .Some(v) => { o.name = v; i = skip_eq(args, i) }
+                .None => return flag_missing("--name"),
+            }
+        } else if a == "--display" || a.starts_with("--display=") {
+            match flag_value(args, i, "--display") {
+                .Some(v) => { o.display = v; i = skip_eq(args, i) }
+                .None => return flag_missing("--display"),
+            }
+        } else if a == "--id" || a.starts_with("--id=") {
+            match flag_value(args, i, "--id") {
+                .Some(v) => { o.id = v; i = skip_eq(args, i) }
+                .None => return flag_missing("--id"),
+            }
+        } else {
+            let _ = tools.modal_common.say_err("error: unrecognized arguments: $a\n")
+            return Result.Err(2u8)
+        }
+        i += 1u64
+    }
+    if o.out.len() == 0u64 {
+        o.out = tools.modal_common.expand_user("~/Documents/SoundMatch")
+    }
+    Result.Ok(o)
+}
+
+fn flag_missing(flag: str) -> Result<Opts, u8> needs { std.sys.Stdio } {
+    let _ = tools.modal_common.say_err("error: argument $flag: expected one argument\n")
+    Result.Err(2u8)
+}
+
+fn flag_value(args: Vec<str>, i: u64, flag: str) -> Option<str> {
+    let a = args[i]
+    if a.len() > flag.len() && a.byte(flag.len()) == '=' {
+        return .Some(a[flag.len() + 1u64..].clone())
+    }
+    if i + 1u64 >= args.len() { return .None }
+    .Some(args[i + 1u64].clone())
+}
+
+fn skip_eq(args: Vec<str>, i: u64) -> u64 {
+    let a = args[i]
+    if a.len() > 0u64 && a.byte(0u64) == '-' && a.contains("=") {
+        return i
+    }
+    i + 1u64
+}
+
+// Columns: ratio to C5, main amplitude, tau (s), doublet split (fractional),
+// partner/main amplitude ratio, partner initial phase01, partner tau multiplier.
+const PARTS: [[f64; 7]; 30] = [
+    [1.0000, 0.43, 1.85, 0.00219, 0.08, 0.15, 1.00],
+    [1.7720, 0.100, 0.08, 0.00150, 0.20, 0.30, 1.00],
+    [1.7910, 0.140, 0.09, 0.00150, 0.20, 0.30, 1.00],
+    [1.8460, 0.120, 0.08, 0.00150, 0.20, 0.30, 1.00],
+    [1.8680, 0.130, 0.08, 0.00150, 0.20, 0.30, 1.00],
+    [1.9550, 0.100, 0.08, 0.00150, 0.20, 0.30, 1.00],
+    [1.9720, 0.110, 0.08, 0.00150, 0.20, 0.30, 1.00],
+    [2.0000, 0.48, 0.55, 0.00040, 0.18, 0.50, 4.60],
+    [2.0030, 0.75, 0.12, 0.00180, 0.25, 0.30, 1.00],
+    [2.0300, 0.070, 0.08, 0.00150, 0.20, 0.30, 1.00],
+    [3.0000, 1.00, 1.15, 0.00052, 0.30, 0.38, 0.95],
+    [3.7720, 0.120, 0.16, 0.00060, 0.30, 0.20, 1.00],
+    [4.0000, 0.105, 0.50, 0.00071, 0.55, 0.10, 2.20],
+    [4.7200, 0.034, 1.80, 0.00035, 0.55, 0.30, 1.00],
+    [5.6900, 0.080, 0.95, 0.00167, 0.95, 0.35, 1.00],
+    [6.0000, 0.035, 0.85, 0.00050, 0.40, 0.20, 1.00],
+    [7.0300, 0.038, 1.00, 0.00496, 0.92, 0.50, 1.00],
+    [8.3760, 0.115, 0.55, 0.00053, 0.60, 0.45, 1.00],
+    [9.6400, 0.060, 0.35, 0.00050, 0.50, 0.20, 1.00],
+    [9.8700, 0.045, 0.70, 0.00178, 0.90, 0.40, 1.00],
+    [10.8900, 0.045, 0.40, 0.00050, 0.50, 0.20, 1.00],
+    [11.4900, 0.220, 0.050, 0.00050, 0.40, 0.10, 1.00],
+    [12.8000, 0.070, 0.22, 0.00050, 0.45, 0.20, 1.00],
+    [13.1400, 0.065, 0.22, 0.00050, 0.45, 0.20, 1.00],
+    [15.7700, 0.120, 0.12, 0.00050, 0.40, 0.20, 1.00],
+    [16.1800, 0.060, 0.12, 0.00050, 0.40, 0.20, 1.00],
+    [16.9700, 0.380, 0.080, 0.00050, 0.50, 0.10, 1.00],
+    [19.7400, 0.180, 0.080, 0.00050, 0.50, 0.10, 1.00],
+    [23.5000, 0.130, 0.065, 0.00050, 0.50, 0.10, 1.00],
+    [28.1400, 0.120, 0.060, 0.00050, 0.50, 0.10, 1.00],
+]
+
+fn build_modes() -> Modes {
+    let m = Modes {
+        ratio: Vec.with_capacity(60u64)
+        oct: Vec.with_capacity(60u64)
+        amp: Vec.with_capacity(60u64)
+        tau: Vec.with_capacity(60u64)
+        partner: Vec.with_capacity(60u64)
+        detune: Vec.with_capacity(60u64)
+        phase01: Vec.with_capacity(60u64)
+        pan: Vec.with_capacity(60u64)
+        beam: Vec.with_capacity(60u64)
+        pmoff: Vec.with_capacity(60u64)
+    }
+    let max_oct = std.f64.log2(PARTS[29][0])
+    let n = 0u64
+    while n < 30u64 {
+        let r = PARTS[n][0]
+        let a = PARTS[n][1]
+        let t = PARTS[n][2]
+        let split = PARTS[n][3]
+        let pr = PARTS[n][4]
+        let pph = PARTS[n][5]
+        let pt = PARTS[n][6]
+        let nf = n.to_f64()
+        let lr = std.f64.log2(r)
+        let frac = lr / max_oct
+        let frac_c = if frac < 1.0 { frac } else { 1.0 }
+        let bm = 0.06 + 0.94 * std.f64.pow(frac_c, 0.85)
+        let spread = if r < 1.5 { 0.0 } else { 0.10 + 0.16 * frac_c }
+        let pan_a = if r < 1.5 { 0.0 } else { spread * std.f64.sin(1.6 * nf + 0.4) }
+        let mod7 = ((n * 5u64 + 2u64) % 7u64).to_f64()
+        let pm_base = 0.05 + 0.31 * mod7 / 7.0
+        // pair 0
+        m.ratio.push(r)
+        m.oct.push(lr)
+        m.beam.push(bm)
+        m.pmoff.push(pm_base - std.f64.floor(pm_base))
+        m.amp.push(a)
+        m.tau.push(t)
+        m.partner.push(0.0)
+        m.detune.push(-0.5 * split)
+        m.phase01.push(0.0)
+        m.pan.push(pan_a)
+        // pair 1
+        m.ratio.push(r)
+        m.oct.push(lr)
+        m.beam.push(bm)
+        let pm1 = pm_base + 0.17
+        m.pmoff.push(pm1 - std.f64.floor(pm1))
+        m.amp.push(a * pr)
+        m.tau.push(t * pt)
+        m.partner.push(1.0)
+        m.detune.push(0.5 * split)
+        m.phase01.push(pph)
+        m.pan.push(-0.72 * pan_a)
+        n += 1u64
+    }
+    m
+}
+
+fn modes_json(m: Modes) -> str {
+    let out = "{\n"
+    out.push(" \"ratio\": ")
+    out.push(tools.modal_common.pretty_array(m.ratio.view_of()))
+    out.push(",\n \"oct\": ")
+    out.push(tools.modal_common.pretty_array(m.oct.view_of()))
+    out.push(",\n \"amp\": ")
+    out.push(tools.modal_common.pretty_array(m.amp.view_of()))
+    out.push(",\n \"tau\": ")
+    out.push(tools.modal_common.pretty_array(m.tau.view_of()))
+    out.push(",\n \"partner\": ")
+    out.push(tools.modal_common.pretty_array(m.partner.view_of()))
+    out.push(",\n \"detune\": ")
+    out.push(tools.modal_common.pretty_array(m.detune.view_of()))
+    out.push(",\n \"phase01\": ")
+    out.push(tools.modal_common.pretty_array(m.phase01.view_of()))
+    out.push(",\n \"pan\": ")
+    out.push(tools.modal_common.pretty_array(m.pan.view_of()))
+    out.push(",\n \"beam\": ")
+    out.push(tools.modal_common.pretty_array(m.beam.view_of()))
+    out.push(",\n \"pmoff\": ")
+    out.push(tools.modal_common.pretty_array(m.pmoff.view_of()))
+    out.push("\n}")
+    out
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let o = match parse_opts(args) {
+        .Ok(v) => v,
+        .Err(code) => return code,
+    }
+    let repo = match tools.modal_common.find_repo_root() {
+        .Some(r) => r,
+        .None => {
+            let _ = tools.modal_common.say_err("cannot locate repository root (run from the repo)\n")
+            return 1u8
+        }
+    }
+    let modes = build_modes()
+    let n_modes = modes.ratio.len()
+    let total = n_modes * N_VOICES
+    let n_params = 18u64
+    let tpl = match tools.modal_common.read_text_opt(tools.modal_common.join_path(repo, "tools/templates/modal_handbell_plugin.blood.in")) {
+        .Some(t) => t,
+        .None => {
+            let _ = tools.modal_common.say_err("missing template file\n")
+            return 1u8
+        }
+    }
+    let blood = tpl
+    blood = blood.replace("__NMODES__", std.text.show(n_modes))
+    blood = blood.replace("__NVOICES__", std.text.show(N_VOICES))
+    blood = blood.replace("__NPARAMS__", std.text.show(n_params))
+    blood = blood.replace("__MODAL_GAIN__", tools.modal_common.fmt_f32(MODAL_GAIN))
+    blood = blood.replace("__TOTALMODES__", std.text.show(total))
+    blood = blood.replace("__PARAM_NAMES__", tools.modal_common.param_names_text(PARAM_NAMES, 4u64))
+    blood = blood.replace("__MODE_RATIO__", tools.modal_common.array_text(modes.ratio.view_of(), 8u64))
+    blood = blood.replace("__MODE_OCT__", tools.modal_common.array_text(modes.oct.view_of(), 8u64))
+    blood = blood.replace("__MODE_AMP__", tools.modal_common.array_text(modes.amp.view_of(), 8u64))
+    blood = blood.replace("__MODE_TAU__", tools.modal_common.array_text(modes.tau.view_of(), 8u64))
+    blood = blood.replace("__MODE_PARTNER__", tools.modal_common.array_text(modes.partner.view_of(), 8u64))
+    blood = blood.replace("__MODE_DETUNE__", tools.modal_common.array_text(modes.detune.view_of(), 8u64))
+    blood = blood.replace("__MODE_PHASE01__", tools.modal_common.array_text(modes.phase01.view_of(), 8u64))
+    blood = blood.replace("__MODE_PAN__", tools.modal_common.array_text(modes.pan.view_of(), 8u64))
+    blood = blood.replace("__MODE_BEAM__", tools.modal_common.array_text(modes.beam.view_of(), 8u64))
+    blood = blood.replace("__MODE_PMOFF__", tools.modal_common.array_text(modes.pmoff.view_of(), 8u64))
+
+    let shim_tpl = match tools.modal_common.read_text_opt(tools.modal_common.join_path(repo, "tools/modal_shim.c.in")) {
+        .Some(t) => t,
+        .None => {
+            let _ = tools.modal_common.say_err("missing tools/modal_shim.c.in\n")
+            return 1u8
+        }
+    }
+    let shim = shim_tpl
+    shim = shim.replace("@N_PARAMS@", std.text.show(n_params))
+    shim = shim.replace("@STATE_BYTES@", std.text.show(STATE_BYTES))
+    shim = shim.replace("@PARAM_NAMES@", tools.modal_common.param_names_c(PARAM_NAMES))
+    shim = shim.replace("@DEFAULTS@", tools.modal_common.defaults_c(PARAM_DEFAULTS))
+    shim = shim.replace("@PLUGIN_ID@", o.id.clone())
+    shim = shim.replace("@DISPLAY@", o.display.clone())
+    shim = shim.replace("@DESCRIPTION@", DESCRIPTION)
+
+    let pkg = match tools.modal_common.read_text_opt(tools.modal_common.join_path(repo, "tools/templates/package.blood.in")) {
+        .Some(t) => t.replace("__PKG__", PKG_NAME),
+        .None => {
+            let _ = tools.modal_common.say_err("missing package template\n")
+            return 1u8
+        }
+    }
+    let plist = match tools.modal_common.read_text_opt(tools.modal_common.join_path(repo, "tools/templates/info.plist.in")) {
+        .Some(t) => t.replace("__NAME__", o.name.clone()).replace("__ID__", o.id.clone()).replace("__DISPLAY__", o.display.clone()),
+        .None => {
+            let _ = tools.modal_common.say_err("missing plist template\n")
+            return 1u8
+        }
+    }
+
+    let out_root = tools.modal_common.abs_path(o.out.clone())
+    let proj = tools.modal_common.join_path(out_root, "${o.name}.source")
+    if !tools.modal_common.make_dir_all(proj) {
+        let _ = tools.modal_common.say_err("cannot create project directory: $proj\n")
+        return 1u8
+    }
+    if !tools.modal_common.write_text(tools.modal_common.join_path(proj, "plugin.blood"), blood)
+        || !tools.modal_common.write_text(tools.modal_common.join_path(proj, "package.blood"), pkg)
+        || !tools.modal_common.write_text(tools.modal_common.join_path(proj, "shim.c"), shim)
+        || !tools.modal_common.write_text(tools.modal_common.join_path(proj, "Info.plist"), plist)
+        || !tools.modal_common.write_text(tools.modal_common.join_path(proj, "modes.json"), modes_json(modes))
+    {
+        let _ = tools.modal_common.say_err("failed to write project files in $proj\n")
+        return 1u8
+    }
+
+    let on_linux = tools.modal_common.is_linux()
+    if !o.no_gui {
+        if !tools.modal_common.copy_file(
+            tools.modal_common.join_path(repo, "tools/modal_gui.h"),
+            tools.modal_common.join_path(proj, "modal_gui.h"),
+        ) {
+            let _ = tools.modal_common.say_err("missing tools/modal_gui.h\n")
+            return 1u8
+        }
+        if !on_linux {
+            let gui_src = tools.modal_common.join_path(repo, "tools/handbell_gui.m")
+            let gui_use = if tools.modal_common.file_exists(gui_src) { gui_src } else { tools.modal_common.join_path(repo, "tools/chimes_gui.m") }
+            if !tools.modal_common.copy_file(gui_use, tools.modal_common.join_path(proj, "gui.m")) {
+                let _ = tools.modal_common.say_err("missing GUI source\n")
+                return 1u8
+            }
+            let hero_path = tools.modal_common.join_path(repo, "assets/handbell_hero.jpg")
+            if !tools.modal_common.write_hero_header(proj, hero_path) {
+                let _ = tools.modal_common.say_err("failed to write hero_image.h\n")
+                return 1u8
+            }
+        }
+    }
+    let blood_bin = tools.modal_common.resolve_blood_bin()
+    let clap_inc = tools.modal_common.resolve_clap_inc(repo.clone())
+    let linux_gui = false
+    if on_linux && !o.no_gui {
+        linux_gui = tools.modal_linux_gui.prepare_linux_gui(
+            proj,
+            tools.modal_common.join_path(repo, "assets/handbell_hero.rgba"),
+            blood_bin.clone(),
+            repo,
+        )
+        if linux_gui {
+            let _ = tools.modal_common.say("Linux GUI: Blood pkg/ui helper staged (gui_helper + hero.rgba)\n")
+        }
+    }
+    let no_gui_eff = o.no_gui || (on_linux && !linux_gui)
+    let build_tpl_name = if no_gui_eff { "build.sh.in" } else { "build_gui.sh.in" }
+    let build_tpl = match tools.modal_common.read_text_opt(tools.modal_common.join_path(repo, "tools/templates/$build_tpl_name")) {
+        .Some(t) => t,
+        .None => {
+            let _ = tools.modal_common.say_err("missing build template\n")
+            return 1u8
+        }
+    }
+    let build_sh = build_tpl
+    build_sh = build_sh.replace("__PKG__", PKG_NAME)
+    build_sh = build_sh.replace("__BLOOD__", blood_bin)
+    build_sh = build_sh.replace("__CLAP_INC__", clap_inc)
+    build_sh = build_sh.replace("__NAME__", o.name.clone())
+    let build_path = tools.modal_common.join_path(proj, "build.sh")
+    if !tools.modal_common.write_text(build_path, build_sh) {
+        let _ = tools.modal_common.say_err("failed to write build.sh\n")
+        return 1u8
+    }
+    let _ = tools.modal_common.chmod_exec(build_path)
+    let _ = tools.modal_common.say("modes=$n_modes (${n_modes / 2u64} bell partials x split doublets)\n")
+    let _ = tools.modal_common.say("project: $proj\n")
+    if !o.no_build {
+        let r = tools.modal_common.run_shell("/bin/sh build.sh", proj)
+        let trimmed = r.output.trim_end().clone()
+        if trimmed.len() > 0u64 {
+            let _ = tools.modal_common.say("$trimmed\n")
+        }
+        if !r.ok { return if r.code == 0u8 { 1u8 } else { r.code } }
+        let bundle = tools.modal_common.join_path(tools.modal_common.join_path(proj, "dist"), "${o.name}.clap")
+        let _ = tools.modal_common.say("bundle: $bundle\n")
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}

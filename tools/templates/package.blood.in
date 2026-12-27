@@ -1,0 +1,5 @@
+Package {
+    name: "__PKG__"
+    src: "."
+    ffi: Ffi { symbols: ["mg_*"] }
+}

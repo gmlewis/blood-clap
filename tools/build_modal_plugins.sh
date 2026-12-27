@@ -24,12 +24,13 @@ for arg in "$@"; do
   esac
 done
 
+BLOOD_BIN="${BLOOD:-blood}"
 # shellcheck disable=SC2086
-python3 tools/modal_gong.py --fit-json assets/modal_gong_fit.json --out "$OUT" $NO_GUI
+"$BLOOD_BIN" run tools.modal_gong.main -- --fit-json assets/modal_gong_fit.json --out "$OUT" $NO_GUI
 # shellcheck disable=SC2086
-python3 tools/modal_chimes.py --out "$OUT" $NO_GUI
+"$BLOOD_BIN" run tools.modal_chimes.main -- --out "$OUT" $NO_GUI
 # shellcheck disable=SC2086
-python3 tools/modal_handbell.py --out "$OUT" $NO_GUI
+"$BLOOD_BIN" run tools.modal_handbell.main -- --out "$OUT" $NO_GUI
 
 for name in ModalGong OrchestralChimes HandbellChoir; do
   bundle="$OUT/$name.source/dist/$name.clap"

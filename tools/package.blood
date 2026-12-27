@@ -1,0 +1,7 @@
+/// tools: Blood generators for the modal CLAP plugins (Gong, Chimes, Handbell).
+/// Run with `blood run tools.modal_gong.main -- ...` etc.
+Package {
+    name: "tools"
+    src: "."
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+}

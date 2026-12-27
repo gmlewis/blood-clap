@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+BLOOD='__BLOOD__'
+"$BLOOD" build __PKG__ --emit staticlib -o libmgplugin.a
+UNAME=$(uname -s)
+CLAP_INC='__CLAP_INC__'
+if [ "$UNAME" = "Darwin" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
+  cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+  cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+elif [ "$UNAME" = "Linux" ]; then
+  cc -O2 -std=c11 -Wall -Wextra -fPIC -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
+  mkdir -p dist
+  cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o -lm -ldl -lpthread -o 'dist/__NAME__.clap'
+else
+  echo "Unsupported platform: $UNAME" >&2
+  exit 1
+fi
+printf 'Built %s\n' 'dist/__NAME__.clap'
