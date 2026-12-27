@@ -1,7 +1,7 @@
 # AGENTS.md — technical notes
 
 `blood-clap` is a Blood-language repo containing cross-platform CLAP 1.2.2 synthesizer plugins
-(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box) plus macOS desktop tools (SoundMatch, CLAP
+(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta) plus macOS desktop tools (SoundMatch, CLAP
 Harness, ScoreToDAW). Plugin DSP is Blood; CLAP ABI shims are C; plugin GUIs are Cocoa on macOS
 and a Blood `pkg/ui` helper on Linux.
 
@@ -18,10 +18,11 @@ blood build clap_harness.main -o clap_harness
 blood build scoretodaw.main -o scoretodaw_app
 tools/build_apps.sh
 
-tools/build_modal_plugins.sh   # all four modal plugins -> ~/Documents/SoundMatch
+tools/build_modal_plugins.sh   # all five modal plugins -> ~/Documents/SoundMatch
 blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_musicbox.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_celesta.main  -- --out ~/Documents/SoundMatch
 blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch   # uses assets/modal_gong_fit.json
 blood run tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # add --no-gui for headless builds or --no-build to only generate the project
@@ -169,7 +170,7 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
   `ui.app`, `ui.desktop` with `allow_ffi: true`. Local workspace deps refuse `allow_callbacks`;
   plain `allow_ffi: true` suffices. `tools/package.blood` (`name: "tools"`, `src: "."`) is a
   Blood-only package of standalone generator mains (`tools.modal_gong.main`,
-  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`) with the same caps.
+  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`, `tools.modal_celesta.main`) with the same caps.
 - Tests needing files/processes use `provide { std.sys.Host } { ... }`. Non-entry mains should
   put needs on a private `fn run() needs { ... }` called inside `provide { std.sys.Host } { run() }`;
   putting needs directly on a non-entry main can force every Host capability.
@@ -258,14 +259,14 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 
 Generators are pure Blood scripts in the `tools` workspace package (`tools/package.blood`):
 `tools/modal-gong.blood`, `tools/modal-chimes.blood`, `tools/modal-handbell.blood`,
-`tools/modal-musicbox.blood`, sharing
+`tools/modal-musicbox.blood`, `tools/modal-celesta.blood`, sharing
 `tools/modal-common.blood` and `tools/modal-linux-gui.blood`, run via
 `blood run tools.modal_gong.main -- ...` etc. Generated-file templates live in
 `tools/templates/*.in` (`modal_*_plugin.blood.in`, `package.blood.in`, `info.plist.in`,
 `build.sh.in`, `build_gui.sh.in`); shared C shim template `tools/modal_shim.c.in`; Cocoa GUI
-`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`; Linux GUI backend
+`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`/`celesta_gui.m`; Linux GUI backend
 `tools/modal_gui_linux.c` + helper package `modal_gui_linux/`; staging helper
-`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all four. Artwork
+`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all five. Artwork
 renderers (`tools/make_*.py`, `make_icons.py`, `make_blood_clap_mascot.py`) remain Python +
 numpy/Pillow and are optional (outputs checked in).
 
@@ -296,7 +297,7 @@ numpy/Pillow and are optional (outputs checked in).
     -lpthread -o dist/<Name>.clap`.
 - **Linux Blood `pkg/ui` GUI**:
   - `modal_gui_linux/main.blood` is a Blood `pkg/ui` helper executable. It reads
-    `MODAL_GUI_NPARAMS` (14 chimes/15 gong/16 music box/18 handbell), `MODAL_GUI_DIR`, optional
+    `MODAL_GUI_NPARAMS` (14 chimes/15 gong/16 music box/13 celesta/18 handbell), `MODAL_GUI_DIR`, optional
     `MODAL_GUI_HERO` (1040×660 raw RGBA). A custom Runner loop uploads hero via
     `ui.WindowHost.image(handle,...)` from `Runner.window_handle`, draws a 3-column knob grid
     with custom `paint_knob` canvas and Cocoa-equivalent value formatters, artwork click +
@@ -327,7 +328,7 @@ numpy/Pillow and are optional (outputs checked in).
     `BLOOD_CC` is unset; if build fails or `--no-gui`, generators fall back to headless.
   - Raw hero assets `assets/*_hero.rgba` are 1040×660 RGBA (2.7 MB each), derived from the
     hero JPEGs with Pillow.
-  - Validation: `tests/modal_host.c` adapts to 14/15/16/18 params (audio, stereo, hold, note-off
+  - Validation: `tests/modal_host.c` adapts to 12+ params (current 13 celesta/14 chimes/15 gong/16 music/18 handbell; audio, stereo, hold, note-off
     damping, params, state MGP1, preset-load); `tools/validate_modal.sh` compiles it with
     `-lm -ldl` and runs `clap-validator`. `tools/validate_modal_gui.sh` compiles
     `tests/gui_host_linux.c` (`-lX11 -lm -ldl`) and under `xvfb-run` creates a parent X11
@@ -358,7 +359,7 @@ numpy/Pillow and are optional (outputs checked in).
   Info.plist,build.sh,modal_fit.json}`. The shipped gong's original fitted mode table is
   checked in at `assets/modal_gong_fit.json` (64 modes, `sr=48000`, `strike_t=0.56`,
   `root_hz=73.416`, `snr_db=8.14`; JSON fields `freq/oct/tau/a/b/gimL/greL/gimR/greR`). Running
-  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all four
+  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all five
   plugins. Short target window (~0.44 s) limits decay accuracy; an isolated hit and
   multi-window nonlinear fit improve fits.
 - **DSP**: 64 modes × 32 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
@@ -541,6 +542,51 @@ numpy/Pillow and are optional (outputs checked in).
 - **Validation**: `blood check`, `tools/validate_modal.sh` modal_host ALL CHECKS (16 params,
   key38 polyphony/release/stereo/state/preset). `clap-validator` optional (not installed on
   PATH in this session; skipped by script).
+
+### Celesta (`tools/modal-celesta.blood`, `tools/celesta_gui.m`)
+
+- **Fitted tables**: seven per-register modal tables from `assets/celesta_fit.json` (anchors at
+  standard MIDI keys 48/60/72/84/95/96/108 = scientific C3–C8; supplied Bitwig/DAW-labeled
+  CelestaC2/C3/C4/C5/B5/C6/C7 record at these keys). Counts [112,112,112,112,112,112,50];
+  `N_MODES=112`, `N_TABLE=784`, state bytes 196608. True-onset samples in `/tmp/celesta-fit/events.json`
+  (C2 56017, C3 78013, C4 58058, C5 64709, B5 62874, C6 50611, C7 56243; MP3 pre-echo excluded).
+  Single-stage onset (no event-B delay): fit is a closed-form fixed-onset complex LS (delayed
+  solver with all delays 0, ridge 1e-6) on candidate clusters from early/late windows plus
+  iterative residual-mode extraction, capped 112 by amp*sqrt(tau). Results: waveform corr
+  .9925–.9973 (mid, .9907–.9983 at 50 ms), spectral cosine .9956–.9994, RMS .1.000–1.007.
+- **Low-note pitch glide**: C2 +124 cents (tau 16 ms) and C3 +110 cents (tau 5.5 ms) applied by
+  template to modes with `TABLE_RATIO < 2.0` only; per-anchor `ANCHOR_GLIDE_CENTS/TAU` arrays,
+  per-voice `glide_a/glide_tau` state. Oscillator rotation (already recomputed every 16 samples
+  in the Doppler loop) multiplies `ph01` by `1 + glide_a*exp(-t/glide_tau)` for low modes;
+  asset phases are pre-shifted by `-freq*a*tau` cycles so late-tail phase stays locked. C4–C7
+  glide arrays are 0. C4/C5/C6/C7 recordings are intentionally kept at their measured tuning
+  offsets (+0.5/+9.6/+6.0/+5.8 c relative to A440); anchors reproduce recordings as-is.
+- **Hammer / contact click**: recordings are tonal with a short band-limited HF contact click
+  and no low thump. Template click SVF uses fast tau 1.5 ms + slow tau 25 ms; per-anchor
+  `noise_fc/Q/SLOW/GAIN` from fitting residual after the glided modal model: C2 fc1771 Q5 slow1
+  gain .061; C3 fc1771 Q5 slow1 gain .106; C4 fc3442 Q5 slow.5 gain .092; C5 fc2915 Q1.7 slow1
+  gain .065; B5 fc1771 Q5 slow1 gain .047; C6 fc3442 Q5 slow1 gain .031; C7 fc5665 Q2.5 slow.5
+  gain .112 (internal g/.225). `HAMMER` parameter scales click + fast modes (`tau<0.06s` gain
+  `0.5+p` and click level `2p`); `HAMMER_TONE` scales click center freq `0.4+1.2p` and tilts fast
+  mode gains ±6 dB/oct. Hammer/Tone defaults .5 -> unity.
+- **Params (13)**: Volume, Tune, Brightness, Decay, Release, Attack, Hammer, Hammer Tone,
+  Shimmer, Stretch, Tone, Width, Room. Tone=1 bypass, Room=0 dry, no Drive/Sway; Shimmer
+  partner_weight .25+1.5p (default 1); Stretch .85+.30p; Width map_lin(0,2), Room standard
+  cross-feedback 23/31 ms delay mix. Defaults: Volume .5, Tune .5, Bright .5, Decay .5,
+  Release .72, Attack 0, Hammer .5, Hammer Tone .5, Shimmer .5, Stretch .5, Tone 1, Width .5,
+  Room 0. `AMP_SCALE=4.48`, `MODAL_GAIN=.30`; partner flags mark non-strongest modes in 4.5%
+  frequency clusters. `tests/modal_host.c` minimum param check relaxed from 14 to 12 so
+  13-param Celesta passes.
+- **Measured match**: stereo L/R correlation .833–.954 vs recording .819–.941; peak ratio
+  .975–1.034; attack 0–200 ms RMS within a few dB; no delayed event; CPU same architecture as
+  Music Box (~112 active modes max, post-delay fast loop).
+- **GUI** (`tools/celesta_gui.m`): 1040×660 hero window with ray-traced ebony celesta, propped
+  lid, steel plates over mahogany resonators, burgundy damper felt, cream felt hammers, and
+  ivory/ebony keys (`tools/make_celesta_hero.py` -> `assets/celesta_hero.png/.jpg` 2080×1320,
+  `.rgba` 1040×660). 13 knobs in 3-column grid (top108, row82, index12 centered on row4),
+  title "CELESTA" / "METAL BAR & FELT HAMMER SYNTHESIZER"; TEST · STRIKE C4 (key60) + clicking
+  artwork; golden ripple pulse. Linux helper `modal_gui_linux/main.blood` dispatches
+  `MODAL_GUI_NPARAMS==13` to kind `celesta` with matching defaults/formatters/hint.
 
 ## CLAP Harness app (`harness/`)
 

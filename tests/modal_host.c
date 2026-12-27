@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
    check(ap != NULL && ap->count(plugin, false) == 1u, "stereo output port");
    const clap_plugin_params_t *params = (const clap_plugin_params_t *)plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    uint32_t pc = params ? params->count(plugin) : 0u;
-   check(params != NULL && pc >= 14u, "macro parameters");
+   check(params != NULL && pc >= 12u, "macro parameters");
    if (!params) return 1;
    const clap_plugin_state_t *state = (const clap_plugin_state_t *)plugin->get_extension(plugin, CLAP_EXT_STATE);
    check(state != NULL, "state extension");

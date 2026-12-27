@@ -119,6 +119,23 @@ fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         add_param(mut s, "Sway Rate", 0.50f32)
         add_param(mut s, "Sway Depth", 0.00f32)
         add_param(mut s, "Room", 0.00f32)
+    } else if np == 13u64 {
+        s.kind = "celesta"
+        s.title = "CELESTA"
+        s.subtitle = "METAL BAR & FELT HAMMER SYNTHESIZER"
+        add_param(mut s, "Volume", 0.50f32)
+        add_param(mut s, "Tune", 0.50f32)
+        add_param(mut s, "Brightness", 0.50f32)
+        add_param(mut s, "Decay", 0.50f32)
+        add_param(mut s, "Release", 0.72f32)
+        add_param(mut s, "Attack", 0.00f32)
+        add_param(mut s, "Hammer", 0.50f32)
+        add_param(mut s, "Hammer Tone", 0.50f32)
+        add_param(mut s, "Shimmer", 0.50f32)
+        add_param(mut s, "Stretch", 0.50f32)
+        add_param(mut s, "Tone", 1.00f32)
+        add_param(mut s, "Width", 0.50f32)
+        add_param(mut s, "Room", 0.00f32)
     } else {
         s.kind = "handbell"
         s.title = "HANDBELL CHOIR"
@@ -243,6 +260,23 @@ fn format_value(s: AppState, idx: u64, x: f32) -> str {
         if idx == 13u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.15f32, 2.5f32), 2u64)} Hz" }
         if idx == 14u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
         if idx == 15u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+    } else if s.kind == "celesta" {
+        if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
+        if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
+        if idx == 2u64 { return "${fmt_signed((p - 0.5f32) * 24.0f32, 1u64)} dB/o" }
+        if idx == 3u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.25f32, 4.0f32), 2u64)}×" }
+        if idx == 4u64 { return fmt_ms(map_log(p, 0.05f32, 6.0f32)) }
+        if idx == 5u64 {
+            let ms = map_log(p, 0.0003f32, 0.05f32) * 1000.0f32
+            return if ms < 10.0f32 { "${std.text.fmt_f32_fixed(ms, 1u64)} ms" } else { "${std.text.fmt_f32_fixed(ms, 0u64)} ms" }
+        }
+        if idx == 6u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+        if idx == 7u64 { return "${std.text.fmt_f32_fixed(0.4f32 + 1.2f32 * p, 2u64)}×" }
+        if idx == 8u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 9u64 { return "${std.text.fmt_f32_fixed(0.85f32 + 0.30f32 * p, 3u64)}×" }
+        if idx == 10u64 { return fmt_hz(map_log(p, 150.0f32, 18000.0f32)) }
+        if idx == 11u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+        if idx == 12u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
     } else {
         if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
         if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
@@ -417,7 +451,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     size: .Md
                     radius: 10.0f32
                 }, .Dark, Msg.Test)
-                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else if s.kind == "musicbox" { "Click the music box or TEST to pluck C4" } else { "Click the handbell or TEST to strike C4" }
+                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else if s.kind == "musicbox" { "Click the music box or TEST to pluck C4" } else if s.kind == "celesta" { "Click the celesta or TEST to strike C4" } else { "Click the handbell or TEST to strike C4" }
                 v.text("hint", hint, footer_st)
             }
         }
