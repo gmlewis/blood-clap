@@ -78,6 +78,10 @@ int main(int argc, char **argv) {
    check(state != NULL, "state extension");
    const clap_plugin_preset_load_t *pload = (const clap_plugin_preset_load_t *)plugin->get_extension(plugin, CLAP_EXT_PRESET_LOAD);
    check(pload != NULL, "preset-load extension");
+   const clap_plugin_voice_info_t *vinfo = (const clap_plugin_voice_info_t *)plugin->get_extension(plugin, CLAP_EXT_VOICE_INFO);
+   clap_voice_info_t vi; memset(&vi, 0, sizeof(vi));
+   check(vinfo != NULL && vinfo->get(plugin, &vi) && vi.voice_count >= 16u && vi.voice_capacity >= vi.voice_count,
+         "voice-info reports polyphony (>=16 voices)");
    const uint32_t N = 512u;
    float l[512], r[512]; float *chans[2] = { l, r };
    clap_audio_buffer_t out; memset(&out, 0, sizeof(out)); out.data32 = chans; out.channel_count = 2u;
@@ -99,15 +103,25 @@ int main(int argc, char **argv) {
    double hold_energy = 0.0;
    for (int b = 0; b < 40; b++) { proc.steady_time += N; plugin->process(plugin, &proc); for (uint32_t i = 0u; i < N; i++) { hold_energy += (double)l[i] * l[i]; if (!isfinite(l[i])) finite = false; } }
    check(finite && sqrt(hold_energy / (40.0 * N)) > 0.0005, "held note keeps ringing");
-   /* second note + note-off by key */
+   /* second note while the first is held; releasing only the second must leave the first */
    clap_event_note_t *n2 = mk_note(CLAP_EVENT_NOTE_ON, 0u, 45, 0.8);
    evs[0] = (clap_event_header_t *)n2; el.n = 1u; proc.in_events = &ie;
    plugin->process(plugin, &proc);
+   proc.in_events = NULL;
+   for (int b = 0; b < 20; b++) { proc.steady_time += N; plugin->process(plugin, &proc); }
    clap_event_note_t *off2 = mk_note(CLAP_EVENT_NOTE_OFF, 0u, 45, 0.0);
-   evs[0] = (clap_event_header_t *)off2;
+   evs[0] = (clap_event_header_t *)off2; el.n = 1u; proc.in_events = &ie;
    plugin->process(plugin, &proc);
+   proc.in_events = NULL;
+   double poly_energy = 0.0;
+   for (int b = 0; b < 600; b++) {
+      proc.steady_time += N; plugin->process(plugin, &proc);
+      for (uint32_t i = 0u; i < N; i++) poly_energy += (double)l[i] * l[i];
+   }
+   check(sqrt(poly_energy / (600.0 * N)) > 0.0002,
+         "first held note keeps sounding while second note is played and released");
    clap_event_note_t *off1 = mk_note(CLAP_EVENT_NOTE_OFF, 0u, 38, 0.0);
-   evs[0] = (clap_event_header_t *)off1;
+   evs[0] = (clap_event_header_t *)off1; el.n = 1u; proc.in_events = &ie;
    plugin->process(plugin, &proc);
    proc.in_events = NULL;
    for (int b = 0; b < 600; b++) { proc.steady_time += N; plugin->process(plugin, &proc); }

@@ -13,6 +13,7 @@
 #endif
 
 #define MG_N_PARAMS @N_PARAMS@
+#define MG_N_VOICES @N_VOICES@
 #define MG_STATE_BYTES @STATE_BYTES@
 
 extern void mg_init(void *state, double sample_rate);
@@ -249,6 +250,21 @@ static bool CLAP_ABI mg_note_ports_get(const clap_plugin_t *plugin, uint32_t ind
 static const clap_plugin_note_ports_t mg_note_ports = {
    mg_note_ports_count,
    mg_note_ports_get,
+};
+
+/* ---- clap.voice-info ---- */
+static bool CLAP_ABI mg_voice_info_get(const clap_plugin_t *plugin, clap_voice_info_t *info) {
+   (void)plugin;
+   if (!info) return false;
+   memset(info, 0, sizeof(*info));
+   info->voice_count = MG_N_VOICES;
+   info->voice_capacity = MG_N_VOICES;
+   info->flags = 0u;
+   return true;
+}
+
+static const clap_plugin_voice_info_t mg_voice_info = {
+   mg_voice_info_get,
 };
 
 /* ---- clap.params ---- */
@@ -599,6 +615,7 @@ static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin,
    if (!id) return NULL;
    if (strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &mg_audio_ports;
    if (strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &mg_note_ports;
+   if (strcmp(id, CLAP_EXT_VOICE_INFO) == 0) return &mg_voice_info;
    if (strcmp(id, CLAP_EXT_PARAMS) == 0) return &mg_params;
    if (strcmp(id, CLAP_EXT_STATE) == 0) return &mg_state;
    if (strcmp(id, CLAP_EXT_PRESET_LOAD) == 0) return &mg_preset_load;

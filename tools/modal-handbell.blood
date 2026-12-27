@@ -23,8 +23,8 @@ const PARAM_DEFAULTS: [f64; 18] = [
     0.32, 0.50, 0.50, 0.95, 0.05, 0.50,
     0.50, 0.30, 0.35, 0.25, 0.25, 0.18,
 ]
-const N_VOICES: u64 = 8u64
-const STATE_BYTES: u64 = 65536u64
+const N_VOICES: u64 = 32u64
+const STATE_BYTES: u64 = 131072u64
 const MODAL_GAIN: f64 = 0.30
 const PKG_NAME: str = "handbell_choir_plugin"
 const DESCRIPTION: str = "Tuned handbell choir modal synthesizer with gyratory ringing: directional tremolo, tone sweep, stereo swirl, and subtle Doppler."
@@ -304,6 +304,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     }
     let shim = shim_tpl
     shim = shim.replace("@N_PARAMS@", std.text.show(n_params))
+    shim = shim.replace("@N_VOICES@", std.text.show(N_VOICES))
     shim = shim.replace("@STATE_BYTES@", std.text.show(STATE_BYTES))
     shim = shim.replace("@PARAM_NAMES@", tools.modal_common.param_names_c(PARAM_NAMES))
     shim = shim.replace("@DEFAULTS@", tools.modal_common.defaults_c(PARAM_DEFAULTS))

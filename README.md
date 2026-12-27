@@ -206,7 +206,7 @@ even under Finder's minimal `PATH`.
 ## Modal Gong (modal-resonator CLAP synth)
 
 A dedicated modal synthesizer fitted from a short recording of a struck gong. The generator
-is `tools/modal_gong.blood` (run with `blood run`). The fitted 64-mode table for the shipped
+is `tools/modal-gong.blood` (run with `blood run`). The fitted 64-mode table for the shipped
 gong is checked in as `assets/modal_gong_fit.json`, so anyone can rebuild the plugin from the
 repo with no recording:
 
@@ -236,7 +236,8 @@ measured modes and adds:
   Resonance, Drive, Strike noise level/decay, Air noise level/decay, Width (stereo).
   Strike/Air noise defaults are 0 (silent); when enabled, the noise is low-passed (~2.2 kHz)
   rather than raw white hiss. Tone defaults to an 8 kHz-ish low-pass.
-- 4-voice polyphony with quietest-voice stealing, stereo modal output, and a state format
+- 32-voice polyphony (`clap.voice-info` reports 32 voices/capacity) with quietest-voice
+  stealing so long modal tails can overlap, stereo modal output, and a state format
   (`MGP1` + 15 f64) compatible with CLAP state and `.clap-preset` loading.
 - Root key D2 (~73.4 Hz) plays the exact fitted frequencies; all notes transpose the modal
   bank. Close partials within 15% form a group anchored by the strongest mode: anchors
@@ -262,7 +263,8 @@ blood run tools.modal_chimes.main -- --out ~/Documents/SoundMatch
 - 10 free-free tube bending modes (`β_n` roots → ratios 1, 2.756, 5.404, 8.933, 13.344,
   18.64, 24.81, 31.87, 39.84, 48.71), each with a slightly detuned partner polarization
   (doublets) for natural shimmer/beating.
-- 8-voice polyphony, velocity-dependent brightness/level, pitch-dependent decay, short
+- 32-voice polyphony (`clap.voice-info` reports 32 voices/capacity), velocity-dependent
+  brightness/level, pitch-dependent decay, short
   low-passed mallet noise, stereo-spread partials, global low-pass tone + soft-clip drive.
 - 14 macro parameters: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
   Shimmer, Stretch, Tone, Drive, Width, Clang. CLAP state `MGP1` + 14 doubles, preset-load.
@@ -285,8 +287,8 @@ ringing):
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 ```
 
-- **Bell model**: 30 partial entries × split doublets = 60 modes × 8 voices, fitted to a C5
-  cast handbell; the parameter table is embedded in `tools/modal_handbell.blood` (no audio input
+- **Bell model**: 30 partial entries × split doublets = 60 modes × 32 voices, fitted to a C5
+  cast handbell; the parameter table is embedded in `tools/modal-handbell.blood` (no audio input
   needed to build). The dominant partials are 3× (1570 Hz), 1× (523 Hz), and 2× (1046 Hz), with
   a short bright attack cluster around 1.77–2.03× and quiet inharmonic upper partials (3.77×,
   4×, 4.72×, 5.69×, 6×, 7.03×, 8.38×, 9.64×, 9.87×, 10.89×, plus fast-decaying 11.5–28×
@@ -565,8 +567,8 @@ src/                     SoundMatch app (Blood)
   paths.blood            runtime path resolution
   codegen.blood          generated CLAP plugin project (Blood + C shim) and build
   main.blood             desktop UI (pkg/ui)
-  train_cli.blood        headless trainer
-  export_demo.blood      demo exporter for a fixed patch
+  train-cli.blood        headless trainer
+  export-demo.blood      demo exporter for a fixed patch
   profile.blood          reward probe / micro-benchmark
 scoretodaw/              ScoreToDAW app (Blood UI, Ollama client, DAWproject builder, CLI)
   package.blood
@@ -588,19 +590,19 @@ tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / H
 tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
 tools/
   package.blood          workspace member for the Blood modal generators (entry: module.main)
-  modal_common.blood     shared generator helpers (paths/process/formatting/templates)
-  modal_gong.blood       modal partial fitter + Blood/C/ObjC/macOS + Blood UI Linux generator
-  modal_chimes.blood     tubular-bell chimes generator (Blood DSP + C shim + Cocoa/Blood UI)
+  modal-common.blood     shared generator helpers (paths/process/formatting/templates)
+  modal-gong.blood       modal partial fitter + Blood/C/ObjC/macOS + Blood UI Linux generator
+  modal-chimes.blood     tubular-bell chimes generator (Blood DSP + C shim + Cocoa/Blood UI)
   chimes_gui.m           Orchestral Chimes Cocoa GUI (hero, 14 knobs, tube-click, Test)
   make_chimes_hero.py    ray-traced chimes stand + judge's gavel hero renderer
-  modal_handbell.blood   handbell modal + gyratory swing generator (Cocoa/Blood UI)
+  modal-handbell.blood   handbell modal + gyratory swing generator (Cocoa/Blood UI)
   handbell_gui.m         Handbell Choir Cocoa GUI (hero, 18 knobs, Test)
   make_handbell_hero.py  ray-traced handbell + swirl arcs hero renderer
   modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
   templates/             generated plugin/shim build templates (*.in)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
   modal_gui_linux.c      Linux CLAP GUI backend (spawns helper, X11 embed, IPC)
-  modal_linux_gui.blood  builds/stages the Blood pkg/ui Linux helper for generators
+  modal-linux-gui.blood  builds/stages the Blood pkg/ui Linux helper for generators
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
   make_blood_clap_mascot.py  three hero medallions + glossy blood drop mascot renderer
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)

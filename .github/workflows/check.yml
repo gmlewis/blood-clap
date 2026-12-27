@@ -1,0 +1,83 @@
+name: check
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+  # daily-tests.yml calls this workflow on its daily schedule, so the lint and
+  # test jobs are maintained in exactly one place.
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Linux-only by design: there is no OS matrix. Both jobs resolve the latest
+# released Blood compiler (setup-blood caches the toolchain keyed by that
+# version) so PRs and the daily run catch regressions against new compilers.
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up latest Blood compiler
+        id: blood
+        uses: ./.github/actions/setup-blood
+
+      - name: Cache Blood build cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-linux-x86_64-${{ steps.blood.outputs.version }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            blood-cache-linux-x86_64-${{ steps.blood.outputs.version }}-${{ github.job }}-
+
+      - name: blood check
+        run: blood check
+
+      - name: blood lint
+        run: blood lint src harness scoretodaw modal_gui_linux tools
+
+      - name: Prune Blood build cache
+        if: always()
+        run: blood cache prune --max-gb 2 || true
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up latest Blood compiler
+        id: blood
+        uses: ./.github/actions/setup-blood
+
+      - name: Ensure Clang toolchain
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+          fi
+          clang --version
+
+      - name: Cache Blood build cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/blood
+          key: blood-cache-linux-x86_64-${{ steps.blood.outputs.version }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            blood-cache-linux-x86_64-${{ steps.blood.outputs.version }}-${{ github.job }}-
+
+      - name: blood test
+        run: blood test src scoretodaw harness
+
+      - name: Prune Blood build cache
+        if: always()
+        run: blood cache prune --max-gb 2 || true

@@ -22,8 +22,8 @@ const PARAM_DEFAULTS: [f64; 14] = [
     0.32, 0.16, 0.50, 0.50, 0.50,
     0.82, 0.08, 0.50, 0.50,
 ]
-const N_VOICES: u64 = 8u64
-const STATE_BYTES: u64 = 16384u64
+const N_VOICES: u64 = 32u64
+const STATE_BYTES: u64 = 131072u64
 const MODAL_GAIN: f64 = 0.30
 const PKG_NAME: str = "orchestral_chimes_plugin"
 const DESCRIPTION: str = "Tubular-bell modal synthesizer with split inharmonic modes and mallet strike."
@@ -257,6 +257,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     }
     let shim = shim_tpl
     shim = shim.replace("@N_PARAMS@", std.text.show(n_params))
+    shim = shim.replace("@N_VOICES@", std.text.show(N_VOICES))
     shim = shim.replace("@STATE_BYTES@", std.text.show(STATE_BYTES))
     shim = shim.replace("@PARAM_NAMES@", tools.modal_common.param_names_c(PARAM_NAMES))
     shim = shim.replace("@DEFAULTS@", tools.modal_common.defaults_c(PARAM_DEFAULTS))

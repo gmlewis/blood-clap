@@ -243,9 +243,9 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 - **Env**: `SOUNDMATCH_TARGET` (preload audio), `SOUNDMATCH_EXPORT_DIR` (default
   `~/Documents/SoundMatch`), `SOUNDMATCH_SRC`, `SOUNDMATCH_CLAP_INCLUDE`, `SOUNDMATCH_HOME`,
   `BLOOD`.
-- **Dev helpers**: `src/train_cli.blood` (target, out_dir, iterations, population, init_sigma,
+- **Dev helpers**: `src/train-cli.blood` (target, out_dir, iterations, population, init_sigma,
   smoothing, extra_sigma, seed, optional normalized pitch override; writes best.wav), `src/
-  export_demo.blood` (fixed patch to `/tmp/soundmatch-demo`), `src/profile.blood` (reward
+  export-demo.blood` (fixed patch to `/tmp/soundmatch-demo`), `src/profile.blood` (reward
   probe). Keep `src/synth.blood` and `SHIM_TEMPLATE` param names/count in sync when changing
   `N_PARAMS` (31).
 - **Input/playback**: WAV decoded natively; other formats convert via `/usr/bin/afconvert -f
@@ -256,14 +256,14 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 ## Modal plugins (shared)
 
 Generators are pure Blood scripts in the `tools` workspace package (`tools/package.blood`):
-`tools/modal_gong.blood`, `tools/modal_chimes.blood`, `tools/modal_handbell.blood`, sharing
-`tools/modal_common.blood` and `tools/modal_linux_gui.blood`, run via
+`tools/modal-gong.blood`, `tools/modal-chimes.blood`, `tools/modal-handbell.blood`, sharing
+`tools/modal-common.blood` and `tools/modal-linux-gui.blood`, run via
 `blood run tools.modal_gong.main -- ...` etc. Generated-file templates live in
 `tools/templates/*.in` (`modal_*_plugin.blood.in`, `package.blood.in`, `info.plist.in`,
 `build.sh.in`, `build_gui.sh.in`); shared C shim template `tools/modal_shim.c.in`; Cocoa GUI
 `tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`; Linux GUI backend
 `tools/modal_gui_linux.c` + helper package `modal_gui_linux/`; staging helper
-`tools/modal_linux_gui.blood`. `tools/build_modal_plugins.sh` runs all three. Artwork
+`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all three. Artwork
 renderers (`tools/make_*.py`, `make_icons.py`, `make_blood_clap_mascot.py`) remain Python +
 numpy/Pillow and are optional (outputs checked in).
 
@@ -319,7 +319,7 @@ numpy/Pillow and are optional (outputs checked in).
     `webgpu/wgpu.h`, `libwgpu_native.so`), Vulkan driver, Wayland/XCB/xkbcommon/FreeType/
     HarfBuzz/Fontconfig dev packages, and a `BLOOD_CC` wrapper (e.g. `~/.local/bin/wgpu-cc`:
     `clang -DUI_LINUX_HAS_WGPU=1 -I<prefix>/include -L<prefix>/lib
-    -Wl,-rpath,<prefix>/lib "$@"`). `tools/modal_linux_gui.blood:prepare_linux_gui` builds
+    -Wl,-rpath,<prefix>/lib "$@"`). `tools/modal-linux-gui.blood:prepare_linux_gui` builds
     `modal_gui_linux.main` into `<proj>/gui_helper`, copies `hero.rgba` from
     `assets/*_hero.rgba` and `modal_gui_linux.c`; auto-uses `~/.local/bin/wgpu-cc` when
     `BLOOD_CC` is unset; if build fails or `--no-gui`, generators fall back to headless.
@@ -344,7 +344,7 @@ numpy/Pillow and are optional (outputs checked in).
   **Plugin UI** button (Primary; disabled without GUI); `Msg.TogglePluginGui`; `Tick` syncs
   `gui_open` with `hx_gui_shown()`; host rescan updates harness knobs when GUI changes params.
 
-### Modal Gong (`tools/modal_gong.blood`, `tools/modal_gui.m/.h`)
+### Modal Gong (`tools/modal-gong.blood`, `tools/modal_gui.m/.h`)
 
 - **Fit**: `blood run [--release] tools.modal_gong.main -- TARGET.wav --strike SECONDS --modes N
   [--save-fit FILE]` (pure Blood: WAV decode, 131072-point radix-2 FFT, peak pick over 20–6 kHz
@@ -356,16 +356,14 @@ numpy/Pillow and are optional (outputs checked in).
   Info.plist,build.sh,modal_fit.json}`. The shipped gong's original fitted mode table is
   checked in at `assets/modal_gong_fit.json` (64 modes, `sr=48000`, `strike_t=0.56`,
   `root_hz=73.416`, `snr_db=8.14`; JSON fields `freq/oct/tau/a/b/gimL/greL/gimR/greR`). Running
-  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table and
-  reproduces the previous generated project files byte-for-byte (templates moved to
-  `tools/templates/`). `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all three
+  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all three
   plugins. Short target window (~0.44 s) limits decay accuracy; an isolated hit and
   multi-window nonlinear fit improve fits.
-- **DSP**: 64 modes × 4 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
+- **DSP**: 64 modes × 32 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
   `cw/sw` at note-on; per-note frequency stretch (`Inharmony`), brightness tilt, decay scale;
   stereo `gIm*im + gRe*re`; strike/air noise layers (one-pole low-passed ~2.2 kHz at 48 kHz);
   SVF LP tone + tanh drive + Width. State `@repr(C) @derive(Copy)` arrays `re/im/cw/sw:
-  [f32; 256]`; C state bytes 16384. 15 params: Volume, Tune, Inharmony, Brightness, Decay,
+  [f32; 2048]`; C state bytes 131072. 15 params: Volume, Tune, Inharmony, Brightness, Decay,
   Attack, Release, Tone, Resonance, Drive, Strike, Strike Decay, Air, Air Decay, Width.
   Root D2 (73.416 Hz). Defaults Strike=0, Air=0; default Tone .80 (~6.9 kHz LP). CPU
   ~44 ms per 10 s offline at 1 voice.
@@ -381,7 +379,7 @@ numpy/Pillow and are optional (outputs checked in).
   `tools/make_gong_hero.py` → `assets/modal_gong_hero.png/.jpg`; Linux helper uses same
   medallion/hero and parameter formatters.
 
-### Orchestral Chimes (`tools/modal_chimes.blood`, `tools/chimes_gui.m`)
+### Orchestral Chimes (`tools/modal-chimes.blood`, `tools/chimes_gui.m`)
 
 - **Modes** (20 = 10 bending pairs): free-free beam roots β ∈ {4.7300, 7.8532, 10.9956,
   14.1372, 17.2788, 20.4204, 23.5619, 26.7035, 29.8451, 32.9867}; ratios `(β/β1)²` ≈ 1,
@@ -390,7 +388,7 @@ numpy/Pillow and are optional (outputs checked in).
   main amp×0.72, partner amp×0.26 (partner level `Shimmer=0.20+0.65p`; detune
   `±(0.0011+0.00025n)/2 × (0.15+1.7p)`; partner tau×0.86; small partner phases). Fundamental
   centered; upper pairs spread in stereo.
-- **DSP**: 8 voices × 20 complex modes (160 total; state 16384 bytes); per-note
+- **DSP**: 32 voices × 20 complex modes (640 total; state 131072 bytes); per-note
   `f = midi_hz(key)·tune·ratio^stretch·(1+detune)`, `ratio^stretch = fast_exp2(MODE_OCT·stretch)`;
   `tau_pitch = exp2(log2(261.6256/f0)·0.45)` clamp 0.45–1.8; high modes (oct>2) decay ×
   Clang (0.35–2.8); low-pass SVF (k=1) + tanh drive; equal-power per-mode `gl/gr`; noise
@@ -409,9 +407,9 @@ numpy/Pillow and are optional (outputs checked in).
   tube 8 (contact y .920), short handle len .18, r .0105, direction dvec=(.68,−.58,.45),
   hdir=(-dvec.z,0,dvec.x); contact screen ~(283,182).
 
-### Handbell Choir (`tools/modal_handbell.blood`, `tools/handbell_gui.m`)
+### Handbell Choir (`tools/modal-handbell.blood`, `tools/handbell_gui.m`)
 
-- **Bell model**: 30 rows × split doublets = 60 modes × 8 voices; table in `build_modes()`
+- **Bell model**: 30 rows × split doublets = 60 modes × 32 voices; table in `build_modes()`
   columns `(ratio, amp, tau, split, partner_ratio, partner_phase01, partner_tau_mult)`.
   Dominant partials 3× (1570 Hz at C5), 1× (523 Hz), 2× (1046 Hz); bright attack cluster
   1.77–2.03×; inharmonic uppers 3.77, 4.0, 4.72, 5.69, 6.0, 7.03, 8.38, 9.64, 9.87, 10.89×
@@ -438,7 +436,7 @@ numpy/Pillow and are optional (outputs checked in).
   `fb=.36+.16*Room`) after SVF tone and before drive.
 - **Params (18)**: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
   Shimmer, Tone, Drive, Width, Swing Rate, Swing Depth, Tone Sweep, Doppler, Phase, Room.
-  State bytes 65536 (room buffers). C5 dry-check spectral bands (400–800/800–1200/1200–2000/
+  State bytes 131072 (room buffers + 32 voices). C5 dry-check spectral bands (400–800/800–1200/1200–2000/
   2000–3000/3000–5000/5000–8000/8000–16000 Hz): attack ~[17,30,47,2,1,1,2]%; early
   [20,7,68,1,2,1,0]; late [66,6,27,.4,0,0,0]; centroids ~1434/1380/822 Hz
   (attack/early/late).
@@ -532,7 +530,7 @@ numpy/Pillow and are optional (outputs checked in).
 - `tools/make_*_hero.py` render `assets/*_hero.png/.jpg` (2x ray tracers); `assets/
   *_hero.rgba` are 1040×660 raw RGBA versions for the Linux Blood GUI.
   `assets/modal_gong_fit.json` is the shipped Modal Gong fitted 64-mode table used by
-  `tools/modal_gong.blood` for recording-free rebuilds.
+  `tools/modal-gong.blood` for recording-free rebuilds.
 
 ## ScoreToDAW (`scoretodaw/`)
 

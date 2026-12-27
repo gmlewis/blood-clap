@@ -25,7 +25,8 @@ const PARAM_DEFAULTS: [f64; 15] = [
     0.0, 0.5, 0.0, 0.5, 0.5,
 ]
 const MODAL_GAIN: f64 = 1.2
-const STATE_BYTES: u64 = 16384u64
+const N_VOICES: u64 = 32u64
+const STATE_BYTES: u64 = 131072u64
 const BEAT_EXP: f64 = 0.25
 const ANCHOR_RADIUS: f64 = 1.15
 const ROOT_HZ: f64 = 73.416
@@ -988,7 +989,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
         f
     }
     let n_modes = fit.oct.len()
-    let total = n_modes * 4u64
+    let total = n_modes * N_VOICES
     let n_params = 15u64
     let (anchor_oct, spread_oct) = build_anchor_tables(fit.clone(), o.anchor_radius)
     let _ = tools.modal_common.say("modal gong: $n_modes modes (beat exponent ${std.text.show(o.beat_exp)}, anchor radius ${std.text.show(o.anchor_radius)})\n")
@@ -1003,6 +1004,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     }
     let blood = tpl
     blood = blood.replace("__NMODES__", std.text.show(n_modes))
+    blood = blood.replace("__NVOICES__", std.text.show(N_VOICES))
     blood = blood.replace("__TOTALMODES__", std.text.show(total))
     blood = blood.replace("__MODAL_GAIN__", tools.modal_common.fmt_f32(MODAL_GAIN))
     blood = blood.replace("__BEAT_EXP__", tools.modal_common.fmt_f32(o.beat_exp))
@@ -1027,6 +1029,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     }
     let shim = shim_tpl
     shim = shim.replace("@N_PARAMS@", std.text.show(n_params))
+    shim = shim.replace("@N_VOICES@", std.text.show(N_VOICES))
     shim = shim.replace("@STATE_BYTES@", std.text.show(STATE_BYTES))
     shim = shim.replace("@PARAM_NAMES@", tools.modal_common.param_names_c(PARAM_NAMES))
     shim = shim.replace("@DEFAULTS@", tools.modal_common.defaults_c(PARAM_DEFAULTS))

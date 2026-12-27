@@ -1,0 +1,105 @@
+name: setup-blood
+description: >-
+  Resolves the latest Blood compiler release, restores or installs that toolchain
+  into ~/.blood, and puts it on PATH. The toolchain cache is keyed by the resolved
+  version, so a new Blood release invalidates it automatically.
+
+inputs:
+  repo:
+    description: "GitHub repository hosting Blood compiler releases (owner/repo)."
+    required: false
+    default: "anomalyco/blood"
+
+outputs:
+  version:
+    description: "Resolved Blood compiler version (X.Y.Z, without the leading 'v')."
+    value: ${{ steps.resolve.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve latest Blood release
+      id: resolve
+      shell: bash
+      env:
+        BLOOD_REPO: ${{ inputs.repo }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$BLOOD_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || [[ "$BLOOD_REPO" == *".."* ]]; then
+          echo "::error::invalid repo '$BLOOD_REPO': expected owner/repo"
+          exit 1
+        fi
+        tag=""
+        # `releases/latest` redirects to /releases/tag/vX.Y.Z; no API rate limit.
+        url=$(curl -fsSLI --connect-timeout 30 --max-time 60 -o /dev/null \
+          -w '%{url_effective}' "https://github.com/$BLOOD_REPO/releases/latest" 2>/dev/null || true)
+        case "$url" in
+          */releases/tag/*) tag="${url##*/}" ;;
+        esac
+        if [ -z "$tag" ] && command -v gh >/dev/null 2>&1; then
+          tag=$(gh api "repos/$BLOOD_REPO/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+        fi
+        if [ -z "$tag" ]; then
+          echo "::error::could not resolve the latest Blood release for $BLOOD_REPO"
+          exit 1
+        fi
+        ver="${tag#v}"
+        case "$ver" in
+          ""|.*|*.|*..*|*[!0-9.]*)
+            echo "::error::unexpected Blood release tag '$tag'"
+            exit 1
+            ;;
+        esac
+        old_ifs=$IFS
+        IFS=.
+        # shellcheck disable=SC2086
+        set -- $ver
+        IFS=$old_ifs
+        if [ $# -ne 3 ]; then
+          echo "::error::unexpected Blood release version '$ver'"
+          exit 1
+        fi
+        echo "Resolved latest Blood compiler: v$ver"
+        printf 'version=%s\n' "$ver" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Blood toolchain
+      uses: actions/cache@v6
+      with:
+        path: ~/.blood
+        key: blood-toolchain-v1-linux-x86_64-${{ steps.resolve.outputs.version }}
+
+    - name: Install Blood toolchain
+      shell: bash
+      env:
+        VERSION: ${{ steps.resolve.outputs.version }}
+        BLOOD_REPO: ${{ inputs.repo }}
+      run: |
+        set -euo pipefail
+        blood_bin="$HOME/.blood/bin/blood"
+        if [ -x "$blood_bin" ]; then
+          current=$("$blood_bin" --version 2>/dev/null || true)
+          case "$current" in
+            "blood $VERSION"|"blood $VERSION "*) echo "blood $VERSION restored from cache" ;;
+            *)
+              echo "::error::cached toolchain does not match Blood $VERSION: $current"
+              exit 1
+              ;;
+          esac
+        else
+          installer="$RUNNER_TEMP/install-blood.sh"
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 120 \
+            "https://raw.githubusercontent.com/$BLOOD_REPO/v$VERSION/tools/install/install.sh" \
+            -o "$installer"
+          sh "$installer" --root "$HOME/.blood" --version "$VERSION" --repo "$BLOOD_REPO"
+        fi
+        printf '%s\n' "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        current=$("$blood_bin" --version)
+        case "$current" in
+          "blood $VERSION"|"blood $VERSION "*) ;;
+          *)
+            echo "::error::expected Blood $VERSION, got: $current"
+            exit 1
+            ;;
+        esac
+        printf '%s\n' "$current"
