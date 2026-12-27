@@ -91,7 +91,8 @@ blood build scoretodaw.main -o scoretodaw_app
    Every part track gets a playable CLAP instrument in `<Devices>`: **SoundMatch Bell**
    (`com.soundmatch.bell-wav`) for Melody/voice/lead parts and **SoundMatch Pluck**
    (`com.soundmatch.pluck-wav`) for piano/accompaniment parts, each with an embedded
-   `plugins/track-N-*.clap-preset` state file (the SoundMatch default learned patch).
+   `plugins/scoretodaw-track-N-*.clap-preset` Bitwig state file (`"clap"` magic + plugin ID +
+   `SMDF` default-state marker, so Bitwig keeps the SoundMatch learned patch).
 5. **Reveal output** opens the generated `.dawproject` in Finder; open it in Bitwig Studio with
    File → Open (or double-click). Make sure the SoundMatch plugins are installed and scanned in
    Bitwig (`tools/install_plugin.sh`); Bitwig ignores DAWproject `<BuiltinDevice>` instruments,
@@ -162,9 +163,11 @@ tools/install_plugin.sh ~/Documents/SoundMatch/SoundMatch-pluck-wav.source/dist/
 `glenn-macm2pro`. In Bitwig: rescan plugins, add **SoundMatch …** on an instrument track, play
 notes (standard tuning: C4 = 261.63 Hz, A4 = 440 Hz; the learned pitch lands on its nearest MIDI key — bell on C5, pluck on A3 — and transposes cleanly across the keyboard), and tweak the 24 knobs. Plugins pass
 `clap-validator` (35/44; 0 failed, 9 skipped optional extensions) and the standalone host.
-Generated plugins also implement `clap.preset-load/2` (and `.draft/2`) so Bitwig DAWprojects can
-load `.clap-preset` state files: an `SMP1` + 24 doubles file restores parameters, while the
-ScoreToDAW marker `SMDF` keeps the baked-in learned defaults.
+Generated plugins implement `clap.preset-load/2` (and `.draft/2`) for non-`.clap-preset` preset
+files, and `clap.state.load` accepts either `SMP1` + 24 doubles (restore parameters) or the
+`SMDF` default-state marker (keep the baked-in learned defaults, used by ScoreToDAW). Bitwig's
+`.clap-preset` files are a container: ASCII `clap`, big-endian u32 plugin-ID length, plugin-ID
+bytes, then the raw `clap.state` payload.
 
 Without a DAW, open the plugin in **CLAP Harness.app** and use its knobs, keyboard and state
 buttons instead.

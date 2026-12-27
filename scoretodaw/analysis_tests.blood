@@ -57,12 +57,20 @@ test "build_project produces valid DAWproject XML" {
         assert built.project_xml.contains("<Devices>")
         assert built.project_xml.contains("<ClapPlugin deviceID=\"com.soundmatch.bell-wav\"")
         assert built.project_xml.contains("<ClapPlugin deviceID=\"com.soundmatch.pluck-wav\"")
-        assert built.project_xml.contains("<State path=\"plugins/track-0-bell.clap-preset\"/>")
-        assert built.project_xml.contains("<State path=\"plugins/track-1-pluck.clap-preset\"/>")
+        assert built.project_xml.contains("<State path=\"plugins/scoretodaw-track-0-bell.clap-preset\"/>")
+        assert built.project_xml.contains("<State path=\"plugins/scoretodaw-track-1-pluck.clap-preset\"/>")
         assert built.preset_files.len() == 2u64
-        assert built.preset_files[0].path == "plugins/track-0-bell.clap-preset"
-        assert built.preset_files[0].content == "SMDF"
-        assert built.preset_files[1].path == "plugins/track-1-pluck.clap-preset"
+        assert built.preset_files[0].path == "plugins/scoretodaw-track-0-bell.clap-preset"
+        let pf0 = built.preset_files[0].content
+        // Bitwig .clap-preset container: "clap" + BE u32 id length + plugin id + SMDF state payload.
+        assert pf0.len() == 4u64 + 4u64 + "com.soundmatch.bell-wav".len() + 4u64
+        assert pf0[0] == 'c' && pf0[1] == 'l' && pf0[2] == 'a' && pf0[3] == 'p'
+        assert pf0[4] == 0u8 && pf0[5] == 0u8 && pf0[6] == 0u8 && pf0[7] == 23u8
+        assert pf0[8] == 'c' && pf0[9] == 'o' && pf0[10] == 'm'
+        let pfn = pf0.len()
+        assert pf0[pfn - 4u64] == 'S' && pf0[pfn - 3u64] == 'M' && pf0[pfn - 2u64] == 'D' && pf0[pfn - 1u64] == 'F'
+        assert built.preset_files[1].path == "plugins/scoretodaw-track-1-pluck.clap-preset"
+        assert built.preset_files[1].content.len() == 4u64 + 4u64 + "com.soundmatch.pluck-wav".len() + 4u64
         // Page 2 measure 1 (local numbering) becomes measure 10 (9 measures on page 1).
         assert built.total_beats > 40.0
         assert built.project_xml.contains("<TempoAutomation")

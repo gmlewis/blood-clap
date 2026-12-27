@@ -83,7 +83,7 @@ fn Ids.new_id(mut ids: Ids) -> str {
 
 pub struct PresetFile {
     pub path: str
-    pub content: str
+    pub content: Vec<u8>
 }
 
 pub struct BuiltProject {
@@ -116,9 +116,22 @@ fn instrument_for_part(part: str) -> Instrument {
     }
 }
 
-/// Content of the .clap-preset for ScoreToDAW: the SoundMatch preset-load keeps its baked
-/// learned defaults when the file does not start with the SMP1 state magic.
+/// Content of the .clap-preset for ScoreToDAW: the SoundMatch state/preset loaders keep their
+/// baked learned defaults when the state payload is the SMDF marker instead of SMP1 + 24 doubles.
 const PRESET_DEFAULT_MARKER: str = "SMDF"
+
+/// Bitwig's `.clap-preset` plugin state container (verified from the Bitwig plugin host binary):
+/// ASCII magic "clap", big-endian u32 plugin-ID length, plugin-ID bytes, then the raw CLAP
+/// `clap.state.load` payload. Anything else makes Bitwig report
+/// "invalid magic in plugin state file" or "plugin ID do not match".
+fn bitwig_preset_bytes(plugin_id: str, state_payload: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("clap")
+    b.push_u32_be(plugin_id.len().to_u32())
+    b.push_str(plugin_id)
+    b.push_str(state_payload)
+    std.bytes.Bytes.into_vec(move b)
+}
 
 const TRACK_COLORS: [str; 8] = ["#a2eabf", "#93c5fd", "#f9a8d4", "#fcd34d", "#c4b5fd", "#86efac", "#fdba74", "#67e8f9"]
 
@@ -912,7 +925,7 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
         let dev_id = track_device_ids[pi].clone()
         let en_id = track_enabled_ids[pi].clone()
         let inst = instrument_for_part(parts_out[pi].name)
-        let preset_path = "plugins/track-${pi}-${inst.slug}.clap-preset"
+        let preset_path = "plugins/scoretodaw-track-${pi}-${inst.slug}.clap-preset"
         let track_name = xml_escape(parts_out[pi].name)
         pxml.push("    <Track contentType=\"notes\" loaded=\"true\" id=\"$tid\" name=\"$track_name\" color=\"${parts_out[pi].color}\">\n")
         pxml.push("      <Channel audioChannels=\"2\" destination=\"$master_chan_id\" role=\"regular\" solo=\"false\" id=\"$cid\">\n")
@@ -928,7 +941,7 @@ pub fn build_project(analyses: [scoretodaw.ollama.PageAnalysis], page_names: [st
         pxml.push("        <Volume max=\"2.000000\" min=\"0.000000\" unit=\"linear\" value=\"0.800000\" id=\"$vid\" name=\"Volume\"/>\n")
         pxml.push("      </Channel>\n")
         pxml.push("    </Track>\n")
-        preset_files.push(PresetFile { path: preset_path, content: PRESET_DEFAULT_MARKER.clone() })
+        preset_files.push(PresetFile { path: preset_path, content: bitwig_preset_bytes(inst.id, PRESET_DEFAULT_MARKER) })
     }
     pxml.push("  </Structure>\n")
     pxml.push("  <Arrangement id=\"$arrangement_id\">\n")

@@ -606,6 +606,7 @@ static bool CLAP_ABI sm_state_load(const clap_plugin_t *plugin, const clap_istre
    sm_plugin_t *p = (sm_plugin_t *)plugin->plugin_data;
    char magic[4];
    if (!sm_read_all(stream, magic, 4u)) return false;
+   if (magic[0] == 'S' && magic[1] == 'M' && magic[2] == 'D' && magic[3] == 'F') return true;
    if (magic[0] != 'S' || magic[1] != 'M' || magic[2] != 'P' || magic[3] != '1') return false;
    double values[SM_N_PARAMS];
    if (!sm_read_all(stream, values, sizeof(values))) return false;

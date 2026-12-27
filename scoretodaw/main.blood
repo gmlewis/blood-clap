@@ -228,7 +228,7 @@ fn export_project(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     if ok_dir {
         for pf in built.preset_files {
             let full = "${s.job_dir}/${pf.path}"
-            let okf = try { std.sys.write_text(full, pf.content)?; true } catch { std.sys.IoError { .. } => false }
+            let okf = try { std.sys.Fs.write(full, pf.content)?; true } catch { std.sys.IoError { .. } => false }
             if !okf { ok_presets = false }
         }
     }

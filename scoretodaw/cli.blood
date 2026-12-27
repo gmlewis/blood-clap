@@ -226,7 +226,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     if ok_dir {
         for pf in built.preset_files {
             let full = "$job_dir/${pf.path}"
-            let okf = try { std.sys.write_text(full, pf.content)?; true } catch { std.sys.IoError { .. } => false }
+            let okf = try { std.sys.Fs.write(full, pf.content)?; true } catch { std.sys.IoError { .. } => false }
             if !okf { ok_presets = false }
         }
     }

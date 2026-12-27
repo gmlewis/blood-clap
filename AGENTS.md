@@ -133,11 +133,25 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   - `"clap.preset-load/2"` (and compat `"clap.preset-load.draft/2"`, header
     `clap/ext/preset-load.h` from upstream main, now vendored): `clap_plugin_preset_load_t {
     bool (*from_location)(plugin, u32 location_kind, const char *location, const char *load_key); }`.
-    Bitwig's DAWproject importer requires CLAP instruments to implement it to load embedded
-    `.clap-preset` state files; the plugin's native file format is arbitrary. Host extension
-    `clap_host_preset_load_t { on_error, loaded }` is optional. Generated SoundMatch plugins
-    accept `SMP1` + 24 doubles (restore params) or `SMDF`/other (keep baked defaults) and call
-    host `loaded` if available.
+    Bitwig's CLAP plugin host uses it for preset files whose extension is NOT `.clap-preset`
+    (`missing clap_preset_load implementation` / `clap preset load failed` if absent). For
+    `.clap-preset` files Bitwig uses a Bitwig state container + `clap.state.load` instead (see
+    below). Host extension `clap_host_preset_load_t { on_error, loaded }` is optional. Generated
+    SoundMatch plugins accept `SMP1` + 24 doubles (restore params) or `SMDF`/other (keep baked
+    defaults) and call host `loaded` if available.
+  - **Bitwig `.clap-preset` container** (verified by disassembling
+    `BitwigPluginHost-ARM64-NEON` in `Bitwig Plug-in Host ARM64-NEON.app`, `ClapPluginInstance`):
+    ASCII magic `"clap"`, then a **big-endian u32 length** + that many plugin-ID bytes (the
+    plugin descriptor `id`, e.g. `com.soundmatch.bell-wav`), then the raw `clap.state.load`
+    payload (no length prefix). Bitwig's file stream has endian flag 0 = big-endian 4-byte
+    string lengths. Errors: `invalid magic in plugin state file` (bad magic) and
+    `plugin ID do not match` (ID mismatch). Bitwig saves the same container via
+    magic + ID string + `clap.state.save`. Initial state loading calls `clap.state.load`, so
+    SoundMatch `state.load` accepts the `SMDF` marker (keep baked learned defaults) in addition
+    to `SMP1` + 24 doubles. Bitwig's importer copies `<State>` only if the destination basename
+    does not already exist in `~/Library/Application Support/Bitwig/Bitwig Studio/plugin-states`
+    — use unique preset filenames (e.g. `scoretodaw-track-N-*.clap-preset`) and remove stale
+    cached copies when changing the format.
   - `"clap.state"`: `clap_plugin_state_t { bool (*save)(plugin, const clap_ostream_t*);
     bool (*load)(plugin, const clap_istream_t*); }`; `clap_ostream_t { void *ctx; i64 (*write)(
     stream, const void *buf, u64 size); }`, `clap_istream_t { void *ctx; i64 (*read)(stream,
@@ -413,15 +427,16 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   `glenn-macm2pro`) shows `importDevice` handles only ClapPlugin/Vst3Plugin/Vst2Plugin and a few
   builtins (Equalizer, Limiter, Compressor, NoiseGate); `<BuiltinDevice>`/Polysynth are ignored.
   `createClapPlugin` returns null unless both `deviceID` and `<State path="...">` are present, and
-  Bitwig loads the copied state file through the plugin's `clap.preset-load/2` extension
-  (`missing clap_preset_load implementation` / `clap preset load failed` if absent). Builder maps
+  Bitwig loads the copied `.clap-preset` file via the container above (magic `"clap"` + BE u32
+  ID length + plugin ID + raw `clap.state.load` payload; `SMDF` keeps defaults). Builder maps
   Melody/voice/lead parts → `com.soundmatch.bell-wav` ("SoundMatch Bell") and other parts
   (Piano RH/LH etc.) → `com.soundmatch.pluck-wav` ("SoundMatch Pluck"), emitting
   `<Devices><ClapPlugin deviceID="..." deviceName="..." deviceRole="instrument" loaded="true"
-  id=".." name="..."><Parameters/><Enabled .../><State path="plugins/track-N-slug.clap-preset"/>
-  </ClapPlugin></Devices>` and `BuiltProject.preset_files` (`SMDF` markers, written to
-  `<job_dir>/plugins/` before zipping). Both installed plugins implement `clap.preset-load/2`;
-  rebuild `.source` shims + reinstall with `tools/install_plugin.sh` if regenerating.
+  id=".." name="..."><Parameters/><Enabled .../><State path="plugins/scoretodaw-track-N-slug.clap-preset"/>
+  </ClapPlugin></Devices>` and `BuiltProject.preset_files` (binary `Vec<u8>` written with
+  `std.sys.Fs.write` to `<job_dir>/plugins/` before zipping). Both installed plugins implement
+  `clap.state.load` `SMDF` + `clap.preset-load/2`; rebuild `.source` shims + reinstall with
+  `tools/install_plugin.sh` if regenerating.
 - **CLI caching**: `--json-dir DIR` saves each page's raw analysis JSON as `page_N.json` and
   reuses it on later runs instead of calling Ollama (`--out FILE --model NAME --url URL`).
 - **UI**: `v.field(key, label, value, ui.FieldSpec { w: .Fixed(..), h: .Fixed(32.0) }, { move val

@@ -296,6 +296,13 @@ int main(int argc, char **argv) {
       membuf empty; memset(&empty, 0, sizeof(empty));
       clap_istream_t is_empty = { &empty, mem_read };
       check(!state->load(plugin, &is_empty), "state load rejects empty stream");
+      /* SMDF is the marker ScoreToDAW embeds in Bitwig .clap-preset state files. */
+      membuf smdf; memset(&smdf, 0, sizeof(smdf));
+      memcpy(smdf.data, "SMDF", 4u); smdf.len = 4u;
+      clap_istream_t is_smdf = { &smdf, mem_read };
+      check(state->load(plugin, &is_smdf), "state load accepts SMDF default-state marker");
+      params->get_value(plugin, 0u, &flushed);
+      check(fabs(flushed - 0.125) < 1e-9, "SMDF state load keeps params");
    }
 
    /* clap.preset-load (Bitwig DAWproject .clap-preset state files). */
