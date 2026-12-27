@@ -180,7 +180,7 @@ Installed as `ModalGong.clap` locally (`~/Library/Audio/Plug-Ins/CLAP`) and on
 
 ## Orchestral Chimes (tubular-bell modal synth)
 
-Sound-first CLAP instrument built from tubular-bell physics (no custom GUI yet):
+CLAP instrument built from tubular-bell physics, with a matching ray-traced UI:
 
 ```sh
 python3 tools/modal_chimes.py --out ~/Documents/SoundMatch
@@ -193,6 +193,12 @@ python3 tools/modal_chimes.py --out ~/Documents/SoundMatch
   low-passed mallet noise, stereo-spread partials, global low-pass tone + soft-clip drive.
 - 14 macro parameters: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
   Shimmer, Stretch, Tone, Drive, Width, Clang. CLAP state `MGP1` + 14 doubles, preset-load.
+- **GUI** (`clap.gui`, Cocoa): 1040×660 Retina window with a ray-traced image of a freestanding
+  orchestral chimes stand (18 graduated brass tubes, dark wooden frame, casters) struck near the
+  top rim by a tiny wooden judge's gavel (`tools/make_chimes_hero.py` →
+  `assets/chimes_hero.png/.jpg`), 14 custom draggable knobs (double-click resets), a
+  **TEST · STRIKE C4** button, and tube-click playing (click a tube for chromatic C4–F5).
+  Works embedded in Bitwig Studio and as a floating window via **Plugin UI** in CLAP Harness.
 - Installed as `OrchestralChimes.clap` locally and on `glenn-macm2pro`; previews:
   `~/Documents/SoundMatch/chimes-preview.wav` (arpeggio) and `chimes-c4.wav` (single C4).
   Validate with `tests/modal_host.c` + `clap-validator` (35/44, 0 failed).
@@ -329,8 +335,10 @@ tests/clap_host.c        standalone CLAP host harness for generated SoundMatch p
 tests/modal_host.c       standalone CLAP host harness for ModalGong
 tools/
   modal_gong.py          modal partial fitter + Blood/C/ObjC CLAP plugin generator
-  modal_chimes.py        tubular-bell chimes Blood/C CLAP plugin generator
-  modal_shim.c.in        C CLAP shim template (ModalGong GUI or -DMG_NO_GUI)
+  modal_chimes.py        tubular-bell chimes Blood/C/ObjC CLAP plugin generator
+  chimes_gui.m           Orchestral Chimes Cocoa GUI (hero, 14 knobs, tube-click, Test)
+  make_chimes_hero.py    ray-traced chimes stand + judge's gavel hero renderer
+  modal_shim.c.in        C CLAP shim template (GUI or -DMG_NO_GUI)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
@@ -340,6 +348,7 @@ tools/
   install_plugin.sh      copies a .clap bundle locally or scp to a host
 assets/icons/            SoundMatch.icns, CLAPHarness.icns, ScoreToDAW.icns (+ PNG previews)
 assets/modal_gong_hero.*  ray-traced 2x gong hero image embedded in ModalGong GUI
+assets/chimes_hero.*      ray-traced 2x chimes stand + gavel hero embedded in Chimes GUI
 vendor/clap/             official CLAP 1.2.2 headers (MIT)
 pkg/                     vendored Blood UI packages (from the blood checkout)
 testdata/                pluck.wav, bell.wav fixtures

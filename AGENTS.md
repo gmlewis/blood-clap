@@ -365,9 +365,9 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   rescan callback updates harness's own parameter knobs when plugin GUI changes params. Tested
   both floating in CLAP Harness and embedded via a Cocoa test host (`/tmp/embed_host.m`).
 
-## Orchestral Chimes plugin (tools/modal_chimes.py)
+## Orchestral Chimes plugin (tools/modal_chimes.py, tools/chimes_gui.m)
 
-- **Sound-first** (no custom GUI yet): tubular-bell modal synth in
+- **Synth**: tubular-bell modal synth in
   `~/Documents/SoundMatch/OrchestralChimes.source`, bundle `OrchestralChimes.clap`, id
   `com.soundmatch.orchestral-chimes`; installed local + remote. Generator
   `tools/modal_chimes.py` writes `plugin.blood` + `modes.json` and reuses
@@ -389,10 +389,26 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   Brightness, Decay, Release, Attack, Strike, Mallet Tone, Shimmer, Stretch, Tone, Drive,
   Width, Clang. MODAL_GAIN=0.30 (single C4 peak ~0.56; 7-note arpeggio peak ~0.8). Defaults
   in `PARAM_DEFAULTS`.
-- **Validation**: `tests/modal_host.c` now uses the plugin's param count dynamically (so works
-  for 14/15-param plugins; note-off wait 600 blocks for long chime release); all checks pass
-  and `clap-validator` 35/44 0 failed. Previews `chimes-c4.wav`, `chimes-preview.wav` in
-  `~/Documents/SoundMatch`. Sound-first: custom UI/hero image deferred until sound approved.
+- **GUI**: `tools/chimes_gui.m` (copied as `gui.m`) reuses `modal_gui.h` C API; default
+  generator build embeds `assets/chimes_hero.jpg` (2x 2080×1320) into `hero_image.h`, compiles
+  `gui.m -fobjc-arc`, links Cocoa/QuartzCore/CoreGraphics (`--no-gui` still supported via
+  `-DMG_NO_GUI`). 14 knobs in 3×5 grid (last cell = small 3-tube emblem "FREESTANDING CHIMES");
+  value formatters for all chimes params (Mallet Tone displays one-pole LP cutoff Hz, etc.).
+  TEST button strikes C4 (MIDI 60); clicking a tube maps x in 121..466 logical to chromatic
+  C4–F5. Pulse ripples draw at the gavel contact screen point (283,182).
+- **Hero image** (`tools/make_chimes_hero.py`, `assets/chimes_hero.png/.jpg`): numpy ray tracer
+  with bounding-sphere ROI per primitive (~2 s). 18 brass tubes (radius .0235, top .925, lengths
+  0.80·sqrt(261.6/f)), dark wooden frame with brass strips/finials, casters, reflective stage
+  floor streaks, low studio panels in env_map so vertical tubes get bright vertical highlights.
+  Mallet is a **very small judge's gavel**: turned wooden barrel head (len .086, r .027, end
+  rings, brass center band) striking the very top rim of tube 8 (contact y .920), slim short
+  handle (len .18, r .0105, collars + butt knob) angled down-right/front (dvec=(.68,−.58,.45),
+  hdir=(-dvec.z,0,dvec.x)); contact screen ~ (283,182). Wood/frame diffuse & dielectric spec
+  scaled down for dark mahogany; gavel intentionally tiny vs chime lengths.
+- **Validation**: `tests/modal_host.c` uses plugin param count dynamically (works for 14/15
+  params; note-off wait 600 blocks); all checks pass; `clap-validator` 35/44 0 failed. Previews
+  `chimes-c4.wav`, `chimes-preview.wav` in `~/Documents/SoundMatch`. UI verified in CLAP Harness
+  floating window; embedded path uses same `MGView` as ModalGong.
 
 ## CLAP Harness app (harness/ package)
 

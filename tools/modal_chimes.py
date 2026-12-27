@@ -650,6 +650,19 @@ cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
 printf 'Built %s\\n' 'dist/__NAME__.clap'
 '''
 
+BUILD_TEMPLATE_GUI = '''#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+BLOOD='__BLOOD__'
+"$BLOOD" build orchestral_chimes_plugin --emit staticlib -o libmgplugin.a
+cc -O2 -std=c11 -Wall -Wextra -c shim.c -I'__CLAP_INC__' -o shim.o
+cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
+mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
+cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
+cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'
+printf 'Built %s\\n' 'dist/__NAME__.clap'
+'''
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -658,6 +671,7 @@ def main():
     ap.add_argument("--display", default="Orchestral Chimes")
     ap.add_argument("--id", default="com.soundmatch.orchestral-chimes")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--no-gui", action="store_true")
     args = ap.parse_args()
 
     modes = build_modes()
@@ -719,6 +733,18 @@ def main():
     open(os.path.join(proj, "Info.plist"), "w").write(
         sub(PLIST_TEMPLATE, __NAME__=args.name, __ID__=args.id, __DISPLAY__=args.display))
     open(os.path.join(proj, "modes.json"), "w").write(json.dumps(modes, indent=1))
+    if not args.no_gui:
+        shutil.copyfile(os.path.join(HERE, "modal_gui.h"), os.path.join(proj, "modal_gui.h"))
+        shutil.copyfile(os.path.join(HERE, "chimes_gui.m"), os.path.join(proj, "gui.m"))
+        hero_path = os.path.join(REPO, "assets", "chimes_hero.jpg")
+        hero_bytes = open(hero_path, "rb").read() if os.path.exists(hero_path) else b""
+        with open(os.path.join(proj, "hero_image.h"), "w") as hf:
+            hf.write("static const unsigned char kHeroPng[] = {\n")
+            for i in range(0, len(hero_bytes), 24):
+                hf.write("  " + ",".join(str(b) for b in hero_bytes[i:i + 24]) + ",\n")
+            if not hero_bytes:
+                hf.write("  0\n")
+            hf.write("};\nstatic const unsigned long kHeroPngLen = %du;\n" % len(hero_bytes))
     blood_bin = os.environ.get("BLOOD")
     if not blood_bin:
         for cand in (os.path.expanduser("~/.local/bin/blood"),
@@ -730,7 +756,8 @@ def main():
         blood_bin = shutil.which("blood") or "blood"
     clap_inc = os.environ.get("SOUNDMATCH_CLAP_INCLUDE",
                               os.path.join(REPO, "vendor", "clap", "include"))
-    build_sh = sub(BUILD_TEMPLATE, __BLOOD__=blood_bin, __CLAP_INC__=clap_inc, __NAME__=args.name)
+    build_tpl = BUILD_TEMPLATE if args.no_gui else BUILD_TEMPLATE_GUI
+    build_sh = sub(build_tpl, __BLOOD__=blood_bin, __CLAP_INC__=clap_inc, __NAME__=args.name)
     bp = os.path.join(proj, "build.sh")
     open(bp, "w").write(build_sh)
     os.chmod(bp, 0o755)
