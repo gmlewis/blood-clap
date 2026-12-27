@@ -778,7 +778,8 @@ def main():
                   "@PARAM_NAMES@": param_names_c,
                   "@DEFAULTS@": defaults_c,
                   "@PLUGIN_ID@": args.id,
-                  "@DISPLAY@": args.display})
+                  "@DISPLAY@": args.display,
+                  "@DESCRIPTION@": "Modal resonator synthesizer fitted from a recording (gong, bells, metallic percussion)."})
 
     out_root = os.path.abspath(os.path.expanduser(args.out))
     proj = os.path.join(out_root, args.name + ".source")

@@ -365,6 +365,35 @@ pointer for the plugin itself; extensions returned by `get_extension` are vtable
   rescan callback updates harness's own parameter knobs when plugin GUI changes params. Tested
   both floating in CLAP Harness and embedded via a Cocoa test host (`/tmp/embed_host.m`).
 
+## Orchestral Chimes plugin (tools/modal_chimes.py)
+
+- **Sound-first** (no custom GUI yet): tubular-bell modal synth in
+  `~/Documents/SoundMatch/OrchestralChimes.source`, bundle `OrchestralChimes.clap`, id
+  `com.soundmatch.orchestral-chimes`; installed local + remote. Generator
+  `tools/modal_chimes.py` writes `plugin.blood` + `modes.json` and reuses
+  `tools/modal_shim.c.in` compiled with `-DMG_NO_GUI` (no gui.m, no clap.gui extension).
+- **Modes** (20 total = 10 bending pairs): free-free beam roots β ∈ {4.7300, 7.8532, 10.9956,
+  14.1372, 17.2788, 20.4204, 23.5619, 26.7035, 29.8451, 32.9867}; ratios = (β/β1)² ≈ 1,
+  2.756, 5.404, 8.933, 13.344, 18.64, 24.81, 31.87, 39.84, 48.71; base amps [1,.45,.28,.19,
+  .13,.085,.055,.036,.024,.016]; taus [3.2,2.2,1.4,.85,.52,.32,.20,.13,.085,.060]s. Each pair
+  has main amp×0.72 and partner amp×0.26 (partner level scaled by Shimmer=0.20+0.65p; detune
+  ±(0.0011+0.00025n)/2 × (0.15+1.7p); partner tau×0.86; small partner phases). Fundamental
+  pan centered; upper pairs spread ±.
+- **DSP** (`tools/modal_chimes.py` Blood template): 8 voices × 20 complex-oscillator modes
+  (total 160, state 16384 bytes); per-note freq f = midi_hz(key)·tune·ratio^stretch
+  ·(1+detune), ratio^stretch = fast_exp2(MODE_OCT·stretch); tau_pitch =
+  exp2(log2(261.6256/f0)·0.45) clamp 0.45–1.8; high modes (oct>2) decay × Clang
+  (0.35–2.8); lowpass SVF (fixed k=1) + tanh drive; width via per-mode equal-power gl/gr
+  computed at note-on; low-passed noise burst (16 ms, Mallet Tone one-pole α 0.15–0.85);
+  velocity gain 1.3 exponent + high-mode brightness exponent 1.7. 14 params: Volume, Tune,
+  Brightness, Decay, Release, Attack, Strike, Mallet Tone, Shimmer, Stretch, Tone, Drive,
+  Width, Clang. MODAL_GAIN=0.30 (single C4 peak ~0.56; 7-note arpeggio peak ~0.8). Defaults
+  in `PARAM_DEFAULTS`.
+- **Validation**: `tests/modal_host.c` now uses the plugin's param count dynamically (so works
+  for 14/15-param plugins; note-off wait 600 blocks for long chime release); all checks pass
+  and `clap-validator` 35/44 0 failed. Previews `chimes-c4.wav`, `chimes-preview.wav` in
+  `~/Documents/SoundMatch`. Sound-first: custom UI/hero image deferred until sound approved.
+
 ## CLAP Harness app (harness/ package)
 
 - **Architecture**: Blood UI (`harness/main.blood`, `pkg/ui`) + a C host engine (`harness/host_engine.c`)

@@ -178,6 +178,25 @@ Installed as `ModalGong.clap` locally (`~/Library/Audio/Plug-Ins/CLAP`) and on
 `cc -std=c11 -Ivendor/clap/include tests/modal_host.c -ldl -o /tmp/modal_host` and
 `/tmp/modal_host path/to/ModalGong.clap/Contents/MacOS/ModalGong`, plus `clap-validator`.
 
+## Orchestral Chimes (tubular-bell modal synth)
+
+Sound-first CLAP instrument built from tubular-bell physics (no custom GUI yet):
+
+```sh
+python3 tools/modal_chimes.py --out ~/Documents/SoundMatch
+```
+
+- 10 free-free tube bending modes (`β_n` roots → ratios 1, 2.756, 5.404, 8.933, 13.344,
+  18.64, 24.81, 31.87, 39.84, 48.71), each with a slightly detuned partner polarization
+  (doublets) for natural shimmer/beating.
+- 8-voice polyphony, velocity-dependent brightness/level, pitch-dependent decay, short
+  low-passed mallet noise, stereo-spread partials, global low-pass tone + soft-clip drive.
+- 14 macro parameters: Volume, Tune, Brightness, Decay, Release, Attack, Strike, Mallet Tone,
+  Shimmer, Stretch, Tone, Drive, Width, Clang. CLAP state `MGP1` + 14 doubles, preset-load.
+- Installed as `OrchestralChimes.clap` locally and on `glenn-macm2pro`; previews:
+  `~/Documents/SoundMatch/chimes-preview.wav` (arpeggio) and `chimes-c4.wav` (single C4).
+  Validate with `tests/modal_host.c` + `clap-validator` (35/44, 0 failed).
+
 ## Try plugins in Bitwig Studio
 
 Copy a built bundle to `~/Library/Audio/Plug-Ins/CLAP` (or to the Mac running Bitwig):
@@ -310,7 +329,8 @@ tests/clap_host.c        standalone CLAP host harness for generated SoundMatch p
 tests/modal_host.c       standalone CLAP host harness for ModalGong
 tools/
   modal_gong.py          modal partial fitter + Blood/C/ObjC CLAP plugin generator
-  modal_shim.c.in        C CLAP shim template for ModalGong (incl. clap.gui)
+  modal_chimes.py        tubular-bell chimes Blood/C CLAP plugin generator
+  modal_shim.c.in        C CLAP shim template (ModalGong GUI or -DMG_NO_GUI)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)

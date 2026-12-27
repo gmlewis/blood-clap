@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #include <clap/clap.h>
+#ifndef MG_NO_GUI
 #include "modal_gui.h"
+#endif
 
 #define MG_N_PARAMS @N_PARAMS@
 #define MG_STATE_BYTES @STATE_BYTES@
@@ -35,7 +37,9 @@ typedef struct mg_plugin {
    _Atomic double params[MG_N_PARAMS];
    int pending_test_key;
    int pending_test_vel;
+#ifndef MG_NO_GUI
    mg_gui *gui;
+#endif
    _Alignas(16) unsigned char state[MG_STATE_BYTES];
 } mg_plugin_t;
 
@@ -50,7 +54,7 @@ static const clap_plugin_descriptor_t mg_desc = {
    NULL,
    NULL,
    "1.0.0",
-   "Modal resonator synthesizer fitted from a recording (gong, bells, metallic percussion).",
+   "@DESCRIPTION@",
    mg_features,
 };
 
@@ -157,7 +161,9 @@ static void CLAP_ABI mg_plugin_destroy(const clap_plugin_t *plugin) {
    if (!plugin) return;
    mg_plugin_t *p = (mg_plugin_t *)plugin->plugin_data;
    if (p) {
+#ifndef MG_NO_GUI
       if (p->gui) mg_gui_destroy(p->gui);
+#endif
       free(p);
    }
 }
@@ -411,6 +417,7 @@ static const clap_plugin_preset_load_t mg_preset_load = {
    mg_preset_from_location,
 };
 
+#ifndef MG_NO_GUI
 /* ---- clap.gui ---- */
 static void mg_notify_host_params(mg_plugin_t *p) {
    if (!p->host) return;
@@ -560,6 +567,7 @@ static const clap_plugin_gui_t mg_gui_ext = {
    mg_pgui_show,
    mg_pgui_hide,
 };
+#endif
 
 static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin, const char *id) {
    (void)plugin;
@@ -570,7 +578,9 @@ static const void *CLAP_ABI mg_plugin_get_extension(const clap_plugin_t *plugin,
    if (strcmp(id, CLAP_EXT_STATE) == 0) return &mg_state;
    if (strcmp(id, CLAP_EXT_PRESET_LOAD) == 0) return &mg_preset_load;
    if (strcmp(id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &mg_preset_load;
+#ifndef MG_NO_GUI
    if (strcmp(id, CLAP_EXT_GUI) == 0) return &mg_gui_ext;
+#endif
    return NULL;
 }
 
@@ -595,7 +605,9 @@ static const clap_plugin_t *CLAP_ABI mg_create_plugin(const clap_plugin_factory_
    for (uint32_t i = 0u; i < MG_N_PARAMS; i++) mg_param_set(p, i, mg_param_defaults[i]);
    p->pending_test_key = -1;
    p->pending_test_vel = 127;
+#ifndef MG_NO_GUI
    p->gui = NULL;
+#endif
    p->plugin.desc = &mg_desc;
    p->plugin.plugin_data = p;
    p->plugin.init = mg_plugin_init;

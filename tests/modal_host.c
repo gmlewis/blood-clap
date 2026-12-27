@@ -71,7 +71,8 @@ int main(int argc, char **argv) {
    const clap_plugin_audio_ports_t *ap = (const clap_plugin_audio_ports_t *)plugin->get_extension(plugin, CLAP_EXT_AUDIO_PORTS);
    check(ap != NULL && ap->count(plugin, false) == 1u, "stereo output port");
    const clap_plugin_params_t *params = (const clap_plugin_params_t *)plugin->get_extension(plugin, CLAP_EXT_PARAMS);
-   check(params != NULL && params->count(plugin) == 15u, "15 macro parameters");
+   uint32_t pc = params ? params->count(plugin) : 0u;
+   check(params != NULL && pc >= 14u, "macro parameters");
    if (!params) return 1;
    const clap_plugin_state_t *state = (const clap_plugin_state_t *)plugin->get_extension(plugin, CLAP_EXT_STATE);
    check(state != NULL, "state extension");
@@ -109,7 +110,7 @@ int main(int argc, char **argv) {
    evs[0] = (clap_event_header_t *)off1;
    plugin->process(plugin, &proc);
    proc.in_events = NULL;
-   for (int b = 0; b < 300; b++) { proc.steady_time += N; plugin->process(plugin, &proc); }
+   for (int b = 0; b < 600; b++) { proc.steady_time += N; plugin->process(plugin, &proc); }
    float peak = 0.0f; for (uint32_t i = 0u; i < N; i++) if (fabsf(l[i]) > peak) peak = fabsf(l[i]);
    check(peak < 0.02f, "note-off damping releases to silence");
    /* param automation: volume 0 silences a new note */
@@ -129,7 +130,7 @@ int main(int argc, char **argv) {
       double v = 0.0; params->get_value(plugin, 0u, &v);
       membuf saved; memset(&saved, 0, sizeof(saved));
       clap_ostream_t os = { &saved, mem_write };
-      check(state->save(plugin, &os) && saved.len == 4u + 15u * 8u, "state save MGP1 + 15 params");
+      check(state->save(plugin, &os) && saved.len == 4u + (size_t)pc * 8u, "state save MGP1 + params");
       membuf in = saved; clap_istream_t is = { &in, mem_read };
       check(state->load(plugin, &is), "state load");
       double v2 = -1.0; params->get_value(plugin, 0u, &v2);
@@ -140,8 +141,9 @@ int main(int argc, char **argv) {
       char path[256]; snprintf(path, sizeof(path), "/tmp/modal_host_%ld.clap-preset", (long)getpid());
       FILE *f = fopen(path, "wb"); check(f != NULL, "create MGP1 preset");
       if (f) {
-         double vals[15]; for (int i = 0; i < 15; i++) vals[i] = 0.5;
-         fwrite("MGP1", 1u, 4u, f); fwrite(vals, sizeof(double), 15u, f); fclose(f);
+         double vals[64]; uint32_t nv = pc < 64u ? pc : 64u;
+         for (uint32_t i = 0; i < nv; i++) vals[i] = 0.5;
+         fwrite("MGP1", 1u, 4u, f); fwrite(vals, sizeof(double), nv, f); fclose(f);
          check(pload->from_location(plugin, 0u, path, NULL), "preset-load accepts MGP1");
          remove(path);
       }
