@@ -1,0 +1,276 @@
+/// Pure DSP and configuration helpers for the `note_monotonic` integration test (no FFI).
+///
+/// Base-frequency estimation:
+///   A note is rendered from the modal plugin at 48 kHz, mono-mixed, and analysed with Hann
+///   windows (16 384 samples at 0.05 s, 0.25 s, 0.45 s; zero-padded radix-2 FFT to 65 536
+///   bins). The three linear magnitude spectra are averaged and normalised by the global peak.
+///
+///   The expected fundamental for MIDI key `k` is `f_exp = 440 * 2^((k - 69) / 12)`. Since every
+///   modal plugin's partials are `f_exp * ratio` (ratios fixed by the fitted anchor table), the
+///   perceived base frequency is modelled as an octave-related multiple `f_exp * 2^m` with
+///   `m in {-2, -1, 0, 1, 2}` (so a dominant subharmonic, missing fundamental, or octave-up
+///   partial balance is measured as a pitch octave shift). Each candidate is scored as
+///   `sum_{h=1..4} A_band(h * f0) / sqrt(h)` where `A_band(f)` is the largest normalised
+///   spectral magnitude within +/-3.5 % of `f` (0 below -28 dB relative to the peak). The
+///   1/sqrt(h) harmonic weighting prefers the lowest fundamental supported by the harmonic
+///   series, so an even-harmonic-only spectrum (weak odd harmonics) scores `2*f_exp` highest
+///   while a full harmonic series with a strong sub-octave rank still scores `f_exp` highest.
+///   The winning candidate is the estimated base frequency.
+///
+/// Assertion:
+///   For every consecutive key pair (k, k+1) in the requested range, the estimated base
+///   frequency must rise: `base(k+1) > base(k) * (1 + tol)` with `--tol` defaulting to 0
+///   (strictly increasing). A pair whose ratio drops below 0.75 is reported as an octave drop.
+///   Because the estimate only takes octave-related values, ordinary beating/noise amplitude
+///   fluctuations cannot trigger false failures; an anchor-table switch that drops the
+///   dominant/lowest strong partial by an octave fails immediately.
+namespace note_monotonic.logic
+
+pub const SAMPLE_RATE: f64 = 48000.0
+pub const RENDER_SECONDS: f64 = 0.85
+pub const RENDER_SAMPLES: u64 = 40800u64
+pub const WIN: u64 = 16384u64
+pub const NFFT: u64 = 65536u64
+pub const HARMONICS: u64 = 4u64
+pub const BAND_TOL: f64 = 0.035
+pub const AMP_FLOOR_DB: f64 = -28.0
+pub const DEFAULT_KEY_MIN: i32 = 24i32
+pub const DEFAULT_KEY_MAX: i32 = 108i32
+pub const OCTAVE_DROP_RATIO: f64 = 0.75
+
+const PI2: f32 = 6.28318531
+
+/// Analysis result for one MIDI key.
+@derive(Copy)
+pub struct Estimate {
+    pub base_hz: f64
+    pub oct_shift: i32
+    pub best_score: f64
+    pub second_score: f64
+}
+
+pub fn midi_hz(key: i32) -> f64 {
+    440.0f64 * std.f64.exp2((key - 69i32).to_f64() / 12.0f64)
+}
+
+pub fn note_name(key: i32) -> str {
+    let names: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    let pc = (key % 12i32 + 12i32) % 12i32
+    let octave = key / 12i32 - 1i32
+    "${names[pc.to_u64()]}${std.text.show(octave)}"
+}
+
+/// Default parameter values matching each generator's `PARAM_DEFAULTS` (in parameter order).
+pub fn param_defaults(name: str) -> Option<Vec<f64>> {
+    if name == "ModalGong" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.50, 0.72, 0.65, 0.80, 0.12, 0.10, 0.00, 0.50, 0.00, 0.50, 0.50]))
+    }
+    if name == "OrchestralChimes" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.68, 0.32, 0.16, 0.50, 0.50, 0.50, 0.82, 0.08, 0.50, 0.50]))
+    }
+    if name == "HandbellChoir" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.72, 0.00, 0.50, 0.50, 0.50, 1.00, 0.00, 0.50, 0.50, 0.00, 0.35, 0.25, 0.25, 0.00]))
+    }
+    if name == "MusicBox" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.72, 0.00, 0.50, 0.50, 0.50, 0.50, 1.00, 0.00, 0.50, 0.50, 0.00, 0.00]))
+    }
+    if name == "Celesta" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.72, 0.00, 0.50, 0.50, 0.50, 0.50, 1.00, 0.50, 0.00]))
+    }
+    if name == "ChurchOrgan" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.40, 0.50, 0.50, 0.50, 1.00, 0.50, 0.50, 0.15, 0.50]))
+    }
+    if name == "PipeOrgan" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.30, 0.50, 0.50, 0.50, 1.00, 0.50, 0.50, 0.17, 0.45]))
+    }
+    if name == "Marimba" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.72, 0.00, 0.50, 0.50, 0.50, 0.50, 1.00, 0.50, 0.00]))
+    }
+    if name == "Vibraphone" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.72, 0.00, 0.50, 0.50, 0.50, 0.50, 1.00, 0.50, 0.00, 0.50, 0.50]))
+    }
+    if name == "Dulcimer" {
+        return .Some(f64_vec([0.50, 0.50, 0.50, 0.50, 0.72, 0.00, 0.50, 0.50, 0.50, 0.50, 1.00, 0.50, 0.00]))
+    }
+    .None
+}
+
+pub fn default_plugins() -> Vec<str> {
+    let names: [str; 10] = [
+        "ModalGong",
+        "OrchestralChimes",
+        "HandbellChoir",
+        "MusicBox",
+        "Celesta",
+        "ChurchOrgan",
+        "PipeOrgan",
+        "Marimba",
+        "Vibraphone",
+        "Dulcimer",
+    ]
+    let out: Vec<str> = Vec.with_capacity(10u64)
+    for n in names { out.push(n.clone()) }
+    out
+}
+
+fn f64_vec(vals: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(vals.len())
+    for v in vals { out.push(v) }
+    out
+}
+
+/// Hann window of `size` samples.
+pub fn hann_window(size: u64) -> Vec<f32> {
+    let w: Vec<f32> = Vec.with_capacity(size)
+    let denom = if size > 1u64 { (size - 1u64).to_f32() } else { 1.0f32 }
+    for i in 0..size {
+        w.push(0.5f32 - 0.5f32 * std.f32.cos(PI2 * i.to_f32() / denom))
+    }
+    w
+}
+
+/// In-place radix-2 complex FFT. `re`/`im` lengths must be equal powers of two.
+pub fn fft_inplace(mut re: Vec<f32>, mut im: Vec<f32>) {
+    let n = re.len()
+    if n < 2u64 || im.len() != n || (n & (n - 1u64)) != 0u64 { return }
+    let j: u64 = 0u64
+    for i in 1..n {
+        let bit = n >> 1u64
+        while (j & bit) != 0u64 {
+            j ^= bit
+            bit >>= 1u64
+        }
+        j ^= bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    let len = 2u64
+    while len <= n {
+        let half = len >> 1u64
+        let ang = -PI2 / len.to_f32()
+        let wlen_re = std.f32.cos(ang)
+        let wlen_im = std.f32.sin(ang)
+        let start = 0u64
+        while start < n {
+            let w_re: f32 = 1.0f32
+            let w_im: f32 = 0.0f32
+            for k in 0..half {
+                let a = start + k
+                let b = a + half
+                let xr = re[b]
+                let xi = im[b]
+                let vr = xr * w_re - xi * w_im
+                let vi = xr * w_im + xi * w_re
+                let ur = re[a]
+                let ui = im[a]
+                re[a] = ur + vr
+                im[a] = ui + vi
+                re[b] = ur - vr
+                im[b] = ui - vi
+                let nwr = w_re * wlen_re - w_im * wlen_im
+                w_im = w_re * wlen_im + w_im * wlen_re
+                w_re = nwr
+            }
+            start += len
+        }
+        len <<= 1u64
+    }
+}
+
+/// Estimated base frequency for a rendered mono note.
+pub fn estimate_base(mono: [f32], sr: f64, f_exp: f64, hann: [f32]) -> Estimate {
+    let half = NFFT / 2u64
+    let acc: Vec<f32> = Vec.filled(half + 1u64, 0.0f32)
+    let re: Vec<f32> = Vec.filled(NFFT, 0.0f32)
+    let im: Vec<f32> = Vec.filled(NFFT, 0.0f32)
+    let starts: [f64; 3] = [0.05, 0.25, 0.45]
+    for si in 0..3u64 {
+        let pos = std.f64.to_u64(starts[si] * sr)
+        for i in 0..NFFT {
+            re[i] = 0.0f32
+            im[i] = 0.0f32
+        }
+        for i in 0..WIN {
+            let at = pos + i
+            let s = if at < mono.len() { mono[at] } else { 0.0f32 }
+            re[i] = s * hann[i]
+        }
+        fft_inplace(mut re, mut im)
+        for b in 0..half + 1u64 {
+            acc[b] += std.f32.sqrt(re[b] * re[b] + im[b] * im[b])
+        }
+    }
+    let amax: f32 = 0.0f32
+    for b in 0..half + 1u64 {
+        if acc[b] > amax { amax = acc[b] }
+    }
+    let inv_max = if amax > 0.0f32 { 1.0f32 / amax } else { 0.0f32 }
+    let df = sr / NFFT.to_f64()
+    let floor_amp = std.f64.pow(10.0f64, AMP_FLOOR_DB / 20.0f64)
+    let best_score: f64 = -1.0f64
+    let second_score: f64 = -1.0f64
+    let best_m: i32 = 0i32
+    let m: i32 = -2i32
+    while m <= 2i32 {
+        let f0 = f_exp * std.f64.exp2(m.to_f64())
+        let score: f64 = 0.0f64
+        let h: u64 = 1u64
+        while h <= HARMONICS {
+            let f = h.to_f64() * f0
+            if f > sr * 0.45f64 { break }
+            let lo = std.f64.floor(f * (1.0f64 - BAND_TOL) / df).to_i64()
+            let hi = std.f64.ceil(f * (1.0f64 + BAND_TOL) / df).to_i64()
+            let i0 = if lo < 1i64 { 1u64 } else { lo.to_u64() }
+            let i1 = if hi > half.to_i64() { half } else { hi.to_u64() }
+            if i1 >= i0 {
+                let mx: f32 = 0.0f32
+                let b = i0
+                while b <= i1 {
+                    if acc[b] > mx { mx = acc[b] }
+                    b += 1u64
+                }
+                let a = (mx * inv_max).to_f64()
+                if a >= floor_amp {
+                    score += a / std.f64.sqrt(h.to_f64())
+                }
+            }
+            h += 1u64
+        }
+        if score > best_score {
+            second_score = best_score
+            best_score = score
+            best_m = m
+        } else if score > second_score {
+            second_score = score
+        }
+        m += 1i32
+    }
+    let base_hz = if best_score > 0.0f64 { f_exp * std.f64.exp2(best_m.to_f64()) } else { 0.0f64 }
+    Estimate {
+        base_hz,
+        oct_shift: best_m,
+        best_score,
+        second_score,
+    }
+}
+
+/// True when the upward half-step `prev -> next` does not rise by more than `tol`.
+/// A silent/no-signal key (base frequency 0) always fails.
+pub fn transition_fails(prev_hz: f64, next_hz: f64, tol: f64) -> bool {
+    if prev_hz <= 0.0f64 || next_hz <= 0.0f64 { return true }
+    next_hz <= prev_hz * (1.0f64 + tol)
+}
+
+pub fn is_octave_drop(prev_hz: f64, next_hz: f64) -> bool {
+    next_hz < prev_hz * OCTAVE_DROP_RATIO
+}
+
+pub fn semitone_delta(prev_hz: f64, next_hz: f64) -> f64 {
+    12.0f64 * std.f64.log2(next_hz / prev_hz)
+}

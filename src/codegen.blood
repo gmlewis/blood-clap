@@ -74,6 +74,12 @@ fn shq(v: str) -> str {
     "'$safe'"
 }
 
+/// Double-quoted value that lets a leading `$HOME` shell expression expand at run time.
+fn dq_home(v: str) -> str {
+    let safe = v.replace("\"", "").replace("\\", "")
+    "\"$safe\""
+}
+
 /// Makes `p` absolute using `$PWD` when it is relative (generated build scripts `cd` first).
 fn abs_dir(p: str) -> str needs { std.sys.Env } {
     if p.len() > 0u64 && p.byte(0) == '/' { return p.clone() }
@@ -124,14 +130,16 @@ fn build_script(binary: str, bundle: str, blood_bin: str, clap_include: str) -> 
 set -eu
 cd "$(dirname "$0")"
 "##)
-    s.push("BLOOD=")
-    s.push(shq(blood_bin))
-    s.push("\n")
+    s.push("BLOOD=\"")
+    s.push("$$")
+    s.push("{BLOOD:-")
+    s.push(dq_home(blood_bin).replace("\"", ""))
+    s.push("}\"\n")
     s.push(r##""$BLOOD" build soundmatch_plugin --emit staticlib -o libsmplugin.a
 UNAME=$(uname -s)
-CLAP_INC="##)
-    s.push(shq(clap_include))
-    s.push(r##"
+CLAP_INC="${SOUNDMATCH_CLAP_INCLUDE:-"##)
+    s.push(dq_home(clap_include).replace("\"", ""))
+    s.push(r##"}"
 if [ "$UNAME" = "Darwin" ]; then
   cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"$CLAP_INC" -o shim.o
   mkdir -p "##)
@@ -192,7 +200,9 @@ pub fn export_plugin(
     let _b = write_file(dir, "plugin.blood", "$plugin_blood$PLUGIN_EXPORTS")
     let shim = SHIM_TEMPLATE.replace("@SLUG@", slug).replace("@DISPLAY@", display).replace("@DEFAULTS@", defaults_c_array(params))
     let _c = write_file(dir, "shim.c", shim)
-    let _d = write_file(dir, "build.sh", build_script(binary, binary, blood_bin, abs_dir(clap_include)))
+    let blood_expr = soundmatch.paths.shell_home_expr(blood_bin)
+    let clap_expr = soundmatch.paths.shell_home_expr(abs_dir(clap_include))
+    let _d = write_file(dir, "build.sh", build_script(binary, binary, blood_expr, clap_expr))
     let _e = write_file(dir, "Info.plist", plist_text(binary, plugin_id, display))
 
     let cmd = std.sys.command("/bin/sh")

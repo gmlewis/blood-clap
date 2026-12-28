@@ -431,7 +431,9 @@ pub fn note_on(mut st: GongState, key: i32, velocity: f32) {
         let de = delay + rise
         if de > max_end { max_end = de }
         let idx = base + k
-        if ampk <= 0.0 || f <= 12.0 || f >= sr * 0.45 {
+        // 5 Hz guard keeps the full MIDI 0..127 fundamental range (C-1 = 8.2 Hz) while
+        // rejecting subsonic/DC partials.
+        if ampk <= 0.0 || f <= 5.0 || f >= sr * 0.45 {
             st.re[idx] = 0.0
             st.im[idx] = 0.0
             st.cw[idx] = 1.0

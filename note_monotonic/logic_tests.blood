@@ -1,0 +1,165 @@
+/// Unit tests for the pure base-frequency estimation and monotonicity helpers.
+namespace note_monotonic.tests
+
+const PI: f64 = 3.141592653589793
+
+fn synth(freqs: [f64], amps: [f64]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(note_monotonic.logic.RENDER_SAMPLES)
+    let sr = note_monotonic.logic.SAMPLE_RATE
+    for i in 0..note_monotonic.logic.RENDER_SAMPLES {
+        let t = i.to_f64() / sr
+        let v: f64 = 0.0f64
+        for k in 0..freqs.len() {
+            v += amps[k] * std.f64.sin(2.0f64 * PI * freqs[k] * t)
+        }
+        out.push(v.to_f32())
+    }
+    out
+}
+
+fn synth_full(f_exp: f64) -> Vec<f32> {
+    synth([f_exp, 2.0f64 * f_exp, 3.0f64 * f_exp], [0.20, 0.16, 0.10])
+}
+
+fn synth_even_only(f_exp: f64) -> Vec<f32> {
+    synth([2.0f64 * f_exp, 4.0f64 * f_exp, 6.0f64 * f_exp], [0.20, 0.16, 0.12])
+}
+
+test "midi pitch mapping and note names" {
+    assert std.f64.abs(note_monotonic.logic.midi_hz(69i32) - 440.0f64) < 1.0e-9
+    assert std.f64.abs(note_monotonic.logic.midi_hz(60i32) - 261.6255653f64) < 1.0e-6
+    assert note_monotonic.logic.note_name(60i32) == "C4"
+    assert note_monotonic.logic.note_name(61i32) == "C#4"
+    assert note_monotonic.logic.note_name(42i32) == "F#2"
+    assert note_monotonic.logic.note_name(43i32) == "G2"
+    // Every upward half-step on the MIDI grid raises the expected frequency.
+    for key in 0..127i32 {
+        assert note_monotonic.logic.midi_hz(key + 1i32) > note_monotonic.logic.midi_hz(key)
+    }
+}
+
+test "fft of an impulse has unit magnitude at every bin" {
+    let n = 64u64
+    let re: Vec<f32> = Vec.filled(n, 0.0f32)
+    let im: Vec<f32> = Vec.filled(n, 0.0f32)
+    re[0] = 1.0f32
+    note_monotonic.logic.fft_inplace(mut re, mut im)
+    for b in 0..n {
+        let mag = std.f32.sqrt(re[b] * re[b] + im[b] * im[b])
+        assert std.f32.abs(mag - 1.0f32) < 1.0e-4f32
+    }
+}
+
+test "fft of a sine peaks at its bin" {
+    let n = 256u64
+    let k = 16u64
+    let re: Vec<f32> = Vec.filled(n, 0.0f32)
+    let im: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 0..n {
+        re[i] = std.f32.sin(6.28318531f32 * k.to_f32() * i.to_f32() / n.to_f32())
+    }
+    note_monotonic.logic.fft_inplace(mut re, mut im)
+    let peak_bin: u64 = 0u64
+    let peak_mag: f32 = 0.0f32
+    for b in 0..n {
+        let mag = std.f32.sqrt(re[b] * re[b] + im[b] * im[b])
+        if mag > peak_mag {
+            peak_mag = mag
+            peak_bin = b
+        }
+    }
+    assert peak_bin == k || peak_bin == n - k
+    assert peak_mag > 50.0f32
+}
+
+test "pure fundamental estimates the expected pitch" {
+    let hann = note_monotonic.logic.hann_window(note_monotonic.logic.WIN)
+    let f = note_monotonic.logic.midi_hz(60i32)
+    let mono = synth([f, 0.0f64, 0.0f64], [0.25f64, 0.0f64, 0.0f64])
+    let est = note_monotonic.logic.estimate_base(mono.view_of(), note_monotonic.logic.SAMPLE_RATE, f, hann.view_of())
+    assert est.oct_shift == 0i32
+    assert std.f64.abs(est.base_hz - f) < 1.0e-6f64
+    assert est.best_score > est.second_score
+}
+
+test "even-harmonic spectrum (weak odd harmonics) estimates one octave above expected" {
+    let hann = note_monotonic.logic.hann_window(note_monotonic.logic.WIN)
+    let f = note_monotonic.logic.midi_hz(42i32)
+    let mono = synth_even_only(f)
+    let est = note_monotonic.logic.estimate_base(mono.view_of(), note_monotonic.logic.SAMPLE_RATE, f, hann.view_of())
+    assert est.oct_shift == 1i32
+    assert std.f64.abs(est.base_hz - 2.0f64 * f) < 1.0e-6f64
+}
+
+test "sub-octave partial estimates one octave below expected" {
+    let hann = note_monotonic.logic.hann_window(note_monotonic.logic.WIN)
+    let f = note_monotonic.logic.midi_hz(60i32)
+    let mono = synth([0.5f64 * f, 0.0f64, 0.0f64], [0.25f64, 0.0f64, 0.0f64])
+    let est = note_monotonic.logic.estimate_base(mono.view_of(), note_monotonic.logic.SAMPLE_RATE, f, hann.view_of())
+    assert est.oct_shift == -1i32
+    assert std.f64.abs(est.base_hz - 0.5f64 * f) < 1.0e-6f64
+}
+
+test "upward half-steps rise; an anchor switch from even-only to full harmonics is an octave drop" {
+    let hann = note_monotonic.logic.hann_window(note_monotonic.logic.WIN)
+    let bases: Vec<f64> = Vec.with_capacity(11u64)
+    // Keys 60..64 sound an octave high (even harmonics only); keys 65..70 have a full series.
+    for key in 60..71i32 {
+        let f = note_monotonic.logic.midi_hz(key)
+        let mono = if key <= 64i32 { synth_even_only(f) } else { synth_full(f) }
+        let est = note_monotonic.logic.estimate_base(mono.view_of(), note_monotonic.logic.SAMPLE_RATE, f, hann.view_of())
+        bases.push(est.base_hz)
+    }
+    let failures: u64 = 0u64
+    for i in 0..bases.len() - 1u64 {
+        if note_monotonic.logic.transition_fails(bases[i], bases[i + 1u64], 0.0f64) {
+            failures += 1u64
+            assert i == 4u64
+            assert note_monotonic.logic.is_octave_drop(bases[i], bases[i + 1u64])
+            assert note_monotonic.logic.semitone_delta(bases[i], bases[i + 1u64]) < -10.0f64
+        }
+    }
+    assert failures == 1u64
+}
+
+test "clean harmonic scale raises the base frequency on every upward half-step" {
+    let hann = note_monotonic.logic.hann_window(note_monotonic.logic.WIN)
+    let prev: f64 = 0.0f64
+    for key in 48..60i32 {
+        let f = note_monotonic.logic.midi_hz(key)
+        let mono = synth_full(f)
+        let est = note_monotonic.logic.estimate_base(mono.view_of(), note_monotonic.logic.SAMPLE_RATE, f, hann.view_of())
+        assert est.oct_shift == 0i32
+        assert std.f64.abs(est.base_hz - f) < 1.0e-6f64
+        if key > 48i32 {
+            assert !note_monotonic.logic.transition_fails(prev, est.base_hz, 0.0f64)
+        }
+        prev = est.base_hz
+    }
+}
+
+test "transition tolerance and failure classification" {
+    assert !note_monotonic.logic.transition_fails(100.0f64, 105.946f64, 0.0f64)
+    assert note_monotonic.logic.transition_fails(100.0f64, 100.0f64, 0.0f64)
+    assert note_monotonic.logic.transition_fails(100.0f64, 99.5f64, 0.0f64)
+    assert !note_monotonic.logic.transition_fails(100.0f64, 100.6f64, 0.005f64)
+    assert note_monotonic.logic.transition_fails(100.0f64, 100.5f64, 0.01f64)
+    assert note_monotonic.logic.transition_fails(185.0f64, 98.0f64, 0.0f64)
+    assert note_monotonic.logic.is_octave_drop(185.0f64, 98.0f64)
+    assert !note_monotonic.logic.is_octave_drop(185.0f64, 196.0f64)
+    assert note_monotonic.logic.transition_fails(0.0f64, 100.0f64, 0.0f64)
+    assert note_monotonic.logic.transition_fails(100.0f64, 0.0f64, 0.0f64)
+}
+
+test "all ten modal plugins have default parameter tables" {
+    let names = note_monotonic.logic.default_plugins()
+    assert names.len() == 10u64
+    let expected_lens: [u64; 10] = [15u64, 14u64, 18u64, 16u64, 13u64, 17u64, 17u64, 13u64, 15u64, 13u64]
+    for i in 0..names.len() {
+        match note_monotonic.logic.param_defaults(names[i].clone()) {
+            .Some(v) => assert v.len() == expected_lens[i],
+            .None => assert false,
+        }
+    }
+    assert note_monotonic.logic.param_defaults("NoSuchPlugin").is_none()
+}

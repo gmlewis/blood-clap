@@ -218,6 +218,18 @@ pub fn resolve_blood_bin() -> str needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
+/// Shell expression for a path: replaces a leading `$HOME` directory with the literal
+/// `$HOME` so generated build scripts stay portable and never bake in `/Users/<name>` or
+/// `/home/<name>`.
+pub fn shell_home_expr(p: str) -> str needs { std.sys.Env } {
+    let home = home_dir()
+    if home.len() > 0u64 {
+        if p == home { return "$$HOME" }
+        if p.starts_with("$home/") { return "$$HOME${p[home.len()..].clone()}" }
+    }
+    p.clone()
+}
+
 pub fn resolve_clap_inc(repo: str) -> str needs { std.sys.Env } {
     match std.sys.Env.var("SOUNDMATCH_CLAP_INCLUDE") {
         .Some(v) => v,

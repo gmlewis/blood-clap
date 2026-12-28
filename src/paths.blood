@@ -72,6 +72,22 @@ pub fn resolve_clap_include() -> Option<str> needs { std.sys.Env, std.sys.Fs, st
     .None
 }
 
+/// Shell expression for a path, replacing a leading `$HOME` directory with the literal
+/// `$HOME` (and otherwise leaving it unchanged) so generated build scripts stay portable
+/// and never bake in an absolute `/Users/<name>` or `/home/<name>` path.
+pub fn shell_home_expr(p: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(h) => {
+            if !h.is_empty() {
+                if p == h { return "$$HOME" }
+                if p.starts_with("$h/") { return "$$HOME${p[h.len()..].clone()}" }
+            }
+        }
+        .None => (),
+    }
+    p.clone()
+}
+
 /// Absolute path (or bare name) of the `blood` compiler, for generated build scripts.
 pub fn resolve_blood_bin() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match std.sys.Env.var("BLOOD") {

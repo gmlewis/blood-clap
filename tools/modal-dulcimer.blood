@@ -32,6 +32,38 @@ const MODAL_GAIN: f64 = 0.30
 // Raw fit amplitudes are real-signal cosine amplitudes; this scale maps them to template
 // gains so default Volume .5 / Tone 1 / Room 0 reproduce the recording level.
 const AMP_SCALE: f64 = 4.48
+// Per-anchor spectral-balance normalization (see load_fit_tables): the fitted C2/C3/C4
+// recordings have fundamentals 19-27 dB below their 2x/4x harmonics, while C5 and above
+// have strong fundamentals. Because note_on transposes the nearest anchor table, notes in
+// C2..F#4 locked to the octave-up harmonic and then dropped an octave at the F#4/G4 anchor
+// switch. Each anchor's fundamental rank near ratio 1.0 is therefore raised until its RMS
+// amplitude is at least FUND_DOMINANCE times the strongest upper harmonic rank, while a
+// common scale restores the anchor's original total modal energy and keeps all other modes
+// (upper harmonic ranks and inharmonic body/hammer transients) in their original balance.
+// Rank energies are the decaying modes' energy integrated over the 0.05-1.05 s window
+// where pitch and loudness are perceived, so each anchor keeps its sustained loudness and
+// balance rather than just its initial transient amplitude sum.
+const FUND_DOMINANCE: f64 = 1.0
+fn mode_window_energy(amp: f64, tau: f64) -> f64 {
+    let w = 0.5 * tau * (std.f64.exp(-0.10 / tau) - std.f64.exp(-2.10 / tau))
+    amp * amp * w
+}
+// Fundamental rank band (unison and the closely split multi-string fundamental partners).
+fn is_fundamental_rank(ratio: f64) -> bool {
+    ratio > 0.90 && ratio < 1.15
+}
+// Upper harmonic ranks sit near integer multiples (>=2) of f0; fitted string partials are
+// stretched by at most ~15%, so +-0.20 keeps each harmonic cluster together while leaving
+// inharmonic body/hammer modes (e.g. 1.53x, 1.66x, 6.22x, 7.74x) unranked.
+fn harmonic_rank(ratio: f64) -> i32 {
+    let n = std.f64.floor(ratio + 0.5).to_i32()
+    if n >= 2i32 {
+        let d = ratio - n.to_f64()
+        let ad = if d < 0.0 { -d } else { d }
+        if ad <= 0.20 { return n }
+    }
+    0i32
+}
 const PKG_NAME: str = "dulcimer_plugin"
 const DESCRIPTION: str = "Tuned hammered dulcimer string modal synthesizer with hammer strike, paired-string beating/shimmer, harmonic stretch, stereo image, and optional room."
 
@@ -238,12 +270,49 @@ fn load_fit_tables(repo: str) -> Option<FitTables> needs { std.sys.Fs, std.sys.S
         noise_gain.push(a.noise_gain)
         glide_cents.push(a.glide_cents)
         glide_tau.push(a.glide_tau)
+        // Rank energies: fundamental, strongest upper harmonic cluster, and total rest
+        // (all non-fundamental modes) so the common scale preserves total anchor energy.
+        let e_fund: f64 = 0.0
+        let e_rest: f64 = 0.0
+        let buckets: [f64; 64] = [0.0; 64]
+        let ni = 0u64
+        while ni < a.modes.len() {
+            let nm = a.modes[ni]
+            let e = mode_window_energy(nm.amp, nm.tau)
+            if is_fundamental_rank(nm.ratio) {
+                e_fund += e
+            } else {
+                e_rest += e
+                let hr = harmonic_rank(nm.ratio)
+                if hr > 0i32 && hr < 64i32 {
+                    buckets[hr.to_u64()] += e
+                }
+            }
+            ni += 1u64
+        }
+        let e_harm_max: f64 = 0.0
+        let bi = 0u64
+        while bi < 64u64 {
+            if buckets[bi] > e_harm_max { e_harm_max = buckets[bi] }
+            bi += 1u64
+        }
+        let r_fund = if e_fund > 0.0 && e_harm_max > 0.0 {
+            let need = FUND_DOMINANCE * std.f64.sqrt(e_harm_max / e_fund)
+            if need > 1.0 { need } else { 1.0 }
+        } else {
+            1.0
+        }
+        let new_total = r_fund * r_fund * e_fund + e_rest
+        let old_total = e_fund + e_rest
+        let g = if new_total > 0.0 { std.f64.sqrt(old_total / new_total) } else { 1.0 }
+        let s_fund = r_fund * g
         let k = 0u64
         while k < N_MODES {
             if k < a.modes.len() {
                 let m = a.modes[k]
+                let rank_scale = if is_fundamental_rank(m.ratio) { s_fund } else { g }
                 ratio.push(m.ratio)
-                amp.push(m.amp * AMP_SCALE)
+                amp.push(m.amp * AMP_SCALE * rank_scale)
                 tau.push(m.tau)
                 phase01.push(m.phase01)
                 pan.push(m.pan)
@@ -481,8 +550,8 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     }
     let build_sh = build_tpl
     build_sh = build_sh.replace("__PKG__", PKG_NAME)
-    build_sh = build_sh.replace("__BLOOD__", blood_bin)
-    build_sh = build_sh.replace("__CLAP_INC__", clap_inc)
+    build_sh = build_sh.replace("__BLOOD__", tools.modal_common.shell_home_expr(blood_bin))
+    build_sh = build_sh.replace("__CLAP_INC__", tools.modal_common.shell_home_expr(clap_inc))
     build_sh = build_sh.replace("__NAME__", o.name.clone())
     let build_path = tools.modal_common.join_path(proj, "build.sh")
     if !tools.modal_common.write_text(build_path, build_sh) {

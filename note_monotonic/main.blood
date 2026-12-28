@@ -1,0 +1,518 @@
+/// note_monotonic: render every MIDI key of the modal CLAP plugins through their internal
+/// `mg_*` exports (loaded with dlopen/dlsym and called indirectly), estimate the perceived
+/// base frequency of each note, and assert that every upward half-step raises it.
+namespace note_monotonic
+
+fn say(msg: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(msg)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn say_err(msg: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+    true
+}
+
+extern service Dl {
+    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn dlclose(handle: u64) -> i32 = "dlclose"
+    fn dlerror() -> Option<std.ffi.CStr> = "dlerror"
+}
+
+priv extern service Indirect {
+    @indirect fn init(f: u64, @ptr mut state: [f64], sr: f64)
+    @indirect fn set_params(f: u64, @ptr mut state: [f64], @ptr params: [f64])
+    @indirect fn note_on(f: u64, @ptr mut state: [f64], key: i32, vel: f64)
+    @indirect fn process(f: u64, @ptr mut state: [f64], @ptr mut l: [f32], @ptr mut r: [f32], frames: u32)
+}
+
+@derive(Copy)
+struct RunConfig {
+    key_min: i32
+    key_max: i32
+    tol: f64
+    verbose: bool
+}
+
+struct Opts {
+    plugins: Vec<str>
+    key_min: i32
+    key_max: i32
+    tol: f64
+    verbose: bool
+}
+
+struct Resolved {
+    name: str
+    path: str
+}
+
+struct FailureRow {
+    plugin: str
+    key_a: i32
+    key_b: i32
+    hz_a: f64
+    hz_b: f64
+    oct_a: i32
+    oct_b: i32
+}
+
+struct PluginRun {
+    name: str
+    keys_checked: u64
+    failures: Vec<FailureRow>
+}
+
+fn usage() -> str {
+    let s = ""
+    s.push("usage: blood run note_monotonic.main -- [PLUGIN...] [--keys A:B] [--tol T] [--verbose]\n")
+    s.push("\n")
+    s.push("Renders every MIDI key of each modal CLAP plugin (default: all 10: ModalGong,\n")
+    s.push("OrchestralChimes, HandbellChoir, MusicBox, Celesta, ChurchOrgan, PipeOrgan, Marimba,\n")
+    s.push("Vibraphone, Dulcimer) and asserts that every upward half-step strictly raises the\n")
+    s.push("estimated base frequency (harmonic-comb pitch estimate over octave-related candidates).\n")
+    s.push("\n")
+    s.push("Arguments:\n")
+    s.push("  PLUGIN...        plugin names or paths (installed .clap bundle/dir or binary, or a\n")
+    s.push("                   generated ~/Documents/SoundMatch/<Name>.source/dist bundle)\n")
+    s.push("  --keys A:B       inclusive MIDI key range (default 24:108); single key A also accepted\n")
+    s.push("  --tol T          allowed flatness: a pair fails when next <= prev * (1 + T) (default 0)\n")
+    s.push("  --verbose, -v    print the per-key base-frequency estimates for each plugin\n")
+    s.push("  -h, --help       show this help\n")
+    s
+}
+
+fn default_opts() -> Opts {
+    Opts {
+        plugins: Vec.new<str>()
+        key_min: note_monotonic.logic.DEFAULT_KEY_MIN
+        key_max: note_monotonic.logic.DEFAULT_KEY_MAX
+        tol: 0.0f64
+        verbose: false
+    }
+}
+
+fn parse_i64_opt(s: str) -> Option<i64> {
+    try {
+        .Some(std.num.parse_i64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+fn parse_f64_opt(s: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn parse_key_opt(s: str) -> Option<i32> {
+    match parse_i64_opt(s) {
+        .Some(v) => {
+            if v < 0i64 || v > 127i64 { return .None }
+            .Some(v.to_i32())
+        }
+        .None => .None,
+    }
+}
+
+fn parse_keys_arg(v: str) -> Option<(i32, i32)> {
+    let parts = v.split(":")
+    if parts.len() == 1u64 {
+        match parse_key_opt(parts[0].clone()) {
+            .Some(k) => return .Some((k, k)),
+            .None => return .None,
+        }
+    }
+    if parts.len() != 2u64 { return .None }
+    match parse_key_opt(parts[0].clone()) {
+        .Some(a) => match parse_key_opt(parts[1].clone()) {
+            .Some(b) => {
+                if a > b { return .None }
+                .Some((a, b))
+            }
+            .None => .None,
+        }
+        .None => .None,
+    }
+}
+
+fn flag_value(args: Vec<str>, i: u64, flag: str) -> Option<str> {
+    let a = args[i]
+    if a.len() > flag.len() && a.byte(flag.len()) == '=' {
+        return .Some(a[flag.len() + 1u64..].clone())
+    }
+    if i + 1u64 >= args.len() { return .None }
+    .Some(args[i + 1u64].clone())
+}
+
+fn skip_eq(args: Vec<str>, i: u64) -> u64 {
+    let a = args[i]
+    if a.len() > 0u64 && a.contains("=") { i } else { i + 1u64 }
+}
+
+fn bad_flag(flag: str, msg: str) -> Result<Opts, u8> needs { std.sys.Stdio } {
+    let _ = say_err("error: argument $flag: $msg\n")
+    Result.Err(2u8)
+}
+
+fn parse_opts(args: Vec<str>) -> Result<Opts, u8> needs { std.sys.Stdio } {
+    let o = default_opts()
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            let _ = say(usage())
+            return Result.Err(0u8)
+        } else if a == "--verbose" || a == "-v" {
+            o.verbose = true
+        } else if a == "--keys" || a.starts_with("--keys=") {
+            match flag_value(args, i, "--keys") {
+                .Some(v) => match parse_keys_arg(v) {
+                    .Some(r) => {
+                        o.key_min = r.0
+                        o.key_max = r.1
+                        i = skip_eq(args, i)
+                    }
+                    .None => return bad_flag("--keys", "expected A:B with 0 <= A <= B <= 127"),
+                }
+                .None => return bad_flag("--keys", "expected one argument A:B"),
+            }
+        } else if a == "--tol" || a.starts_with("--tol=") {
+            match flag_value(args, i, "--tol") {
+                .Some(v) => match parse_f64_opt(v) {
+                    .Some(t) => {
+                        if !(t >= 0.0f64) || t >= 1.0f64 {
+                            return bad_flag("--tol", "expected a fraction in [0, 1)")
+                        }
+                        o.tol = t
+                        i = skip_eq(args, i)
+                    }
+                    .None => return bad_flag("--tol", "invalid number"),
+                }
+                .None => return bad_flag("--tol", "expected one argument T"),
+            }
+        } else if a.starts_with("-") {
+            let _ = say_err("error: unrecognized argument: $a\n")
+            return Result.Err(2u8)
+        } else {
+            o.plugins.push(a.clone())
+        }
+        i += 1u64
+    }
+    if o.plugins.is_empty() {
+        let defaults = note_monotonic.logic.default_plugins()
+        for p in defaults { o.plugins.push(p.clone()) }
+    }
+    Result.Ok(o)
+}
+
+fn expand_user(p: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if p == "~" { return home }
+    if p.starts_with("~/") { return "${home}${p[1..].clone()}" }
+    p.clone()
+}
+
+fn join_path(a: str, b: str) -> str {
+    if b.starts_with("/") { return b.clone() }
+    if a.len() == 0u64 { return b.clone() }
+    if a.byte(a.len() - 1u64) == '/' { return "$a$b" }
+    "$a/$b"
+}
+
+fn base_name(p: str) -> str {
+    let n = p.len()
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        if p.byte(i) == '/' { return p[i + 1u64..n].clone() }
+    }
+    p.clone()
+}
+
+fn strip_clap_ext(s: str) -> str {
+    if s.ends_with(".clap") && s.len() >= 5u64 {
+        return s[0..s.len() - 5u64].clone()
+    }
+    s.clone()
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        match st.kind {
+            .File => true,
+            _ => false,
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        match st.kind {
+            .Dir => true,
+            _ => false,
+        }
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn find_installed(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let mac_install = "$home/Library/Audio/Plug-Ins/CLAP/$name.clap/Contents/MacOS/$name"
+    if is_file(mac_install) { return .Some(mac_install) }
+    let lin_install = "$home/.clap/$name.clap"
+    if is_file(lin_install) { return .Some(lin_install) }
+    let export_dir = std.sys.Env.var("SOUNDMATCH_EXPORT_DIR") ?? "$home/Documents/SoundMatch"
+    let dist_mac = "$export_dir/$name.source/dist/$name.clap/Contents/MacOS/$name"
+    if is_file(dist_mac) { return .Some(dist_mac) }
+    let dist_lin = "$export_dir/$name.source/dist/$name.clap"
+    if is_file(dist_lin) { return .Some(dist_lin) }
+    .None
+}
+
+fn resolve_plugin(arg: str) -> Option<Resolved> needs { std.sys.Env, std.sys.Fs } {
+    let expanded = expand_user(arg)
+    let direct = expanded.contains("/") || is_dir(expanded) || is_file(expanded)
+    if direct {
+        if is_dir(expanded) {
+            let stem = strip_clap_ext(base_name(expanded))
+            let mac_bin = join_path(expanded, "Contents/MacOS/$stem")
+            if is_file(mac_bin) {
+                return .Some(Resolved { name: stem.clone(), path: mac_bin })
+            }
+            let flat_bin = join_path(expanded, stem)
+            if is_file(flat_bin) {
+                return .Some(Resolved { name: stem, path: flat_bin })
+            }
+            return .None
+        }
+        if is_file(expanded) {
+            let name = strip_clap_ext(base_name(expanded))
+            return .Some(Resolved { name, path: expanded })
+        }
+        return .None
+    }
+    match find_installed(expanded) {
+        .Some(p) => .Some(Resolved { name: expanded, path: p }),
+        .None => .None,
+    }
+}
+
+fn load_library(path: str) -> u64 needs { Dl } {
+    provide { std.mem.Arena } {
+        try {
+            let cp = std.ffi.CStr.from_str(path)?
+            // RTLD_NOW (2) | RTLD_LOCAL (4) on macOS; on Linux RTLD_NOW=2, RTLD_LOCAL=0.
+            let flags = if std.os.macos() { 6i32 } else { 2i32 }
+            Dl.dlopen(cp, flags)
+        } catch {
+            std.Malformed { .. } => 0u64,
+        }
+    }
+}
+
+fn dl_error_text() -> str needs { Dl } {
+    match Dl.dlerror() {
+        .Some(c) => try {
+            c.to_str()?
+        } catch {
+            std.Malformed { .. } => "dlopen failed",
+        },
+        .None => "dlopen failed",
+    }
+}
+
+fn pad_end(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+fn pad_start(s: str, width: u64) -> str {
+    let pad = ""
+    while pad.len() + s.len() < width { pad.push(" ") }
+    "${pad}$s"
+}
+
+fn run_plugin(res: Resolved, defaults: Vec<f64>, cfg: RunConfig) -> Option<PluginRun> needs { Dl, Indirect, std.Unsafe, std.sys.Stdio } {
+    let handle = load_library(res.path)
+    if handle == 0u64 {
+        let _ = say_err("error: failed to load plugin binary ${res.path}: ${dl_error_text()}\n")
+        return .None
+    }
+    let f_init = Dl.dlsym(handle, c"mg_init")
+    let f_params = Dl.dlsym(handle, c"mg_set_params")
+    let f_note = Dl.dlsym(handle, c"mg_note_on")
+    let f_proc = Dl.dlsym(handle, c"mg_process")
+    if f_init == 0u64 || f_params == 0u64 || f_note == 0u64 || f_proc == 0u64 {
+        let _ = say_err("error: ${res.path} does not export mg_init/mg_set_params/mg_note_on/mg_process\n")
+        let _ = Dl.dlclose(handle)
+        return .None
+    }
+    // 1 MiB state buffer (max modal plugin state is 512 KiB), 8-byte aligned through Vec<f64>.
+    let state: Vec<f64> = Vec.filled(131072u64, 0.0f64)
+    let params: Vec<f64> = defaults
+    let out_l: Vec<f32> = Vec.filled(note_monotonic.logic.RENDER_SAMPLES, 0.0f32)
+    let out_r: Vec<f32> = Vec.filled(note_monotonic.logic.RENDER_SAMPLES, 0.0f32)
+    let mono: Vec<f32> = Vec.filled(note_monotonic.logic.RENDER_SAMPLES, 0.0f32)
+    let hann: Vec<f32> = note_monotonic.logic.hann_window(note_monotonic.logic.WIN)
+    if cfg.verbose {
+        let _ = say("\n== ${res.name}  ${res.path} ==\n")
+        let _ = say("  key note  expected_hz    base_hz   oct    score  margin  status\n")
+    }
+    let failures: Vec<FailureRow> = Vec.with_capacity(8u64)
+    let keys_checked: u64 = 0u64
+    let has_prev = false
+    let prev_key: i32 = 0i32
+    let prev_hz: f64 = 0.0f64
+    let prev_oct: i32 = 0i32
+    let key: i32 = cfg.key_min
+    while key <= cfg.key_max {
+        for i in 0..state.len() { state[i] = 0.0f64 }
+        provide { std.Unsafe } {
+            provide { Indirect } {
+                Indirect.init(f_init, mut state.view_of_mut(), note_monotonic.logic.SAMPLE_RATE)
+                Indirect.set_params(f_params, mut state.view_of_mut(), params.view_of())
+                Indirect.note_on(f_note, mut state.view_of_mut(), key, 1.0f64)
+                Indirect.process(f_proc, mut state.view_of_mut(), mut out_l.view_of_mut(), mut out_r.view_of_mut(), note_monotonic.logic.RENDER_SAMPLES.to_u32())
+            }
+        }
+        for i in 0..note_monotonic.logic.RENDER_SAMPLES {
+            mono[i] = 0.5f32 * (out_l[i] + out_r[i])
+        }
+        let f_exp = note_monotonic.logic.midi_hz(key)
+        let est = note_monotonic.logic.estimate_base(mono.view_of(), note_monotonic.logic.SAMPLE_RATE, f_exp, hann.view_of())
+        keys_checked += 1u64
+        let fails_here = has_prev && note_monotonic.logic.transition_fails(prev_hz, est.base_hz, cfg.tol)
+        if fails_here {
+            failures.push(FailureRow {
+                plugin: res.name.clone()
+                key_a: prev_key
+                key_b: key
+                hz_a: prev_hz
+                hz_b: est.base_hz
+                oct_a: prev_oct
+                oct_b: est.oct_shift
+            })
+        }
+        if cfg.verbose {
+            let status = if fails_here { "FAIL" } else { "" }
+            let margin = est.best_score - est.second_score
+            let line = "  ${pad_start(std.text.show(key), 3u64)}  ${pad_end(note_monotonic.logic.note_name(key), 4u64)}  ${pad_start(std.text.fmt_f64_fixed(f_exp, 2u64), 11u64)}  ${pad_start(std.text.fmt_f64_fixed(est.base_hz, 2u64), 9u64)}  ${pad_start(std.text.show(est.oct_shift), 3u64)}  ${pad_start(std.text.fmt_f64_fixed(est.best_score, 3u64), 7u64)}  ${pad_start(std.text.fmt_f64_fixed(margin, 3u64), 6u64)}  $status\n"
+            let _ = say(line)
+        }
+        has_prev = true
+        prev_key = key
+        prev_hz = est.base_hz
+        prev_oct = est.oct_shift
+        key += 1i32
+    }
+    let _ = Dl.dlclose(handle)
+    .Some(PluginRun {
+        name: res.name.clone()
+        keys_checked
+        failures
+    })
+}
+
+fn print_failure_table(rows: Vec<FailureRow>) -> bool needs { std.sys.Stdio } {
+    if rows.is_empty() { return true }
+    let _ = say("\nFailures:\n")
+    let _ = say("Plugin           Transition               Prev Hz   Next Hz  Ratio   Delta(st)  Kind\n")
+    let _ = say("---------------  -----------------------  --------  --------  -----  ---------  -----------\n")
+    for f in rows {
+        let pair = "${note_monotonic.logic.note_name(f.key_a)} (${f.key_a}) -> ${note_monotonic.logic.note_name(f.key_b)} (${f.key_b})"
+        let ratio = if f.hz_a > 0.0f64 { f.hz_b / f.hz_a } else { 0.0f64 }
+        let delta = if f.hz_a > 0.0f64 && f.hz_b > 0.0f64 { note_monotonic.logic.semitone_delta(f.hz_a, f.hz_b) } else { 0.0f64 }
+        let kind = if f.hz_a <= 0.0f64 || f.hz_b <= 0.0f64 {
+            "silent"
+        } else if note_monotonic.logic.is_octave_drop(f.hz_a, f.hz_b) {
+            "octave drop"
+        } else {
+            "not rising"
+        }
+        let line = "${pad_end(f.plugin, 15u64)}  ${pad_end(pair, 23u64)}  ${pad_start(std.text.fmt_f64_fixed(f.hz_a, 2u64), 8u64)}  ${pad_start(std.text.fmt_f64_fixed(f.hz_b, 2u64), 8u64)}  ${pad_start(std.text.fmt_f64_fixed(ratio, 3u64), 5u64)}  ${pad_start(std.text.fmt_f64_fixed(delta, 2u64), 9u64)}  $kind\n"
+        let _ = say(line)
+    }
+    true
+}
+
+fn run() -> u8 needs { Dl, Indirect, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let o = match parse_opts(args) {
+        .Ok(v) => v,
+        .Err(code) => return code,
+    }
+    let cfg = RunConfig { key_min: o.key_min, key_max: o.key_max, tol: o.tol, verbose: o.verbose }
+    let transitions_total = if o.key_max > o.key_min { (o.key_max - o.key_min).to_u64() } else { 0u64 }
+    let _ = say("note_monotonic: keys ${o.key_min}..${o.key_max} (${transitions_total} transitions/plugin), tol=${std.text.fmt_f64_fixed(o.tol, 4u64)}\n")
+    let passed: u64 = 0u64
+    let failed_plugins: u64 = 0u64
+    let errors: u64 = 0u64
+    let all_failures: Vec<FailureRow> = Vec.with_capacity(16u64)
+    for raw in o.plugins.view_of() {
+        let arg = raw.clone()
+        let res = match resolve_plugin(arg) {
+            .Some(r) => r,
+            .None => {
+                let _ = say_err("error: cannot find plugin '$arg' (checked installed CLAP folders and ~/Documents/SoundMatch/*.source/dist)\n")
+                errors += 1u64
+                continue
+            }
+        }
+        let defaults = match note_monotonic.logic.param_defaults(res.name) {
+            .Some(d) => d,
+            .None => {
+                let _ = say_err("error: unknown plugin '${res.name}' (no default parameter table; run with one of the 10 modal plugin names)\n")
+                errors += 1u64
+                continue
+            }
+        }
+        let run_res = match run_plugin(res, defaults, cfg) {
+            .Some(r) => r,
+            .None => {
+                errors += 1u64
+                continue
+            }
+        }
+        let n_fail = run_res.failures.len()
+        let label = pad_end(res.name, 16u64)
+        if n_fail == 0u64 {
+            let _ = say("PASS  $label ${transitions_total}/${transitions_total} transitions increasing\n")
+            passed += 1u64
+        } else {
+            let ok_trans = if transitions_total >= n_fail { transitions_total - n_fail } else { 0u64 }
+            let _ = say("FAIL  $label ${ok_trans}/${transitions_total} transitions increasing (${n_fail} failure(s))\n")
+            failed_plugins += 1u64
+            for f in move run_res.failures { all_failures.push(f) }
+        }
+    }
+    let _ = print_failure_table(all_failures)
+    if errors > 0u64 {
+        let _ = say("\n${passed} plugin(s) passed, ${failed_plugins} failed, ${errors} error(s)\n")
+    } else {
+        let _ = say("\n${passed} plugin(s) passed, ${failed_plugins} failed\n")
+    }
+    if errors > 0u64 || failed_plugins > 0u64 { return 1u8 }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { Dl, Indirect, std.sys.Host } { run() }
+    }
+}

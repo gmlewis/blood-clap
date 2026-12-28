@@ -37,6 +37,43 @@ const MODAL_GAIN: f64 = 0.30
 // gains so default Volume .5 / Tone 1 / Room .45 reproduce the recording level (4.10 trims
 // the reverb dry+wet double-count so sustain RMS matches the quieter Pipe Organ recordings).
 const AMP_SCALE: f64 = 4.10
+// Per-anchor spectral-balance normalization (see load_fit_tables): the fitted recordings at
+// different registers have widely different 8' vs 4'/mixture/quint balance (e.g. C2's 8'
+// rank is 5x weaker than its 4' rank, C4's 4' rank is 5x its 8' rank, while C3/C7 are 8'
+// led). Because note_on transposes the nearest anchor table, switching anchors at F#2/G2
+// and F#4/G4 made the perceived fundamental jump down an octave. Anchor amplitudes are
+// therefore rebalanced only where needed so the 8' fundamental rank matches/exceeds the
+// strongest harmonic rank and the 5 1/3' quint mutation cannot pull periodicity to a
+// sub-octave, while preserving each anchor's total steady-state energy and the relative
+// balance within the harmonic ranks (4', 2 2/3', 2', mixture) and within the mutation
+// ranks. Constants are kept near the minimum that passes note_monotonic and robust pitch
+// checks to preserve recorded timbre as much as possible.
+const RANK_DOMINANCE: f64 = 1.0   // 8' amplitude >= 1.0x strongest harmonic rank cluster
+const MUTATION_DOMINANCE: f64 = 2.0 // 8' RMS amplitude >= 2x all non-harmonic ranks together
+// Cap the 8' rank speech time at 0.35 s (the Pipe Organ C4 anchor's fitted 8' rise was
+// 1.853 s, which left the 4' rank pitch-dominant through early analysis windows and failed
+// note_monotonic at the C4 boundary). Upper rank speech times are kept.
+const FUND_RISE_CAP: f64 = 0.35
+// Eight-prime (unison) rank band; matches the template's 8' stop mapping (0.78..1.25).
+fn is_fundamental_rank(ratio: f64) -> bool {
+    ratio > 0.78 && ratio < 1.25
+}
+// Mutation ranks are below the unison (16', 10 2/3') or not integer multiples of f0
+// (5 1/3' quint, 2 2/3' etc.). Integer harmonics preserve f0 periodicity; mutations sit on
+// a sub-harmonic grid and can make a periodic pitch detector report f0/2 or f0/4.
+fn is_mutation_rank(ratio: f64) -> bool {
+    if ratio < 0.78 { return true }
+    let nearest = (ratio + 0.5).to_i32().to_f64()
+    let d = ratio - nearest
+    let ad = if d < 0.0 { -d } else { d }
+    ad > 0.20
+}
+// Quarter-octave cluster bucket (~±9%) keeps detuned chorus/celesta partners together while
+// separating adjacent organ ranks (at least ~20% apart).
+fn rank_cluster_bucket(ratio: f64) -> u64 {
+    let b = std.f64.floor(std.f64.log2(ratio) * 4.0 + 0.5).to_i32() + 64i32
+    if b < 0i32 { 0u64 } else if b >= 128i32 { 127u64 } else { b.to_u64() }
+}
 const PKG_NAME: str = "pipe_organ_plugin"
 const DESCRIPTION: str = "Sustained pipe organ synthesizer: 8'/4'/mixture + 5 1/3' quint stops, rank speech, celesta chorus, breathing and long diffuse stereo reverb."
 
@@ -243,12 +280,81 @@ fn load_fit_tables(repo: str) -> Option<FitTables> needs { std.sys.Fs, std.sys.S
         noise_gain.push(a.noise_gain)
         glide_cents.push(a.glide_cents)
         glide_tau.push(a.glide_tau)
+        // Measure the anchor's energy by rank group, then derive three gain scales:
+        // fundamental (8'), harmonic upper ranks (4'/mixture etc.), and mutation ranks
+        // (5 1/3' quint etc.) relative to the harmonic baseline. A common overall factor
+        // restores the anchor's original total energy.
+        let e_fund = 0.0
+        let e_harm = 0.0
+        let e_mut = 0.0
+        let ef_l = 0.0
+        let ef_r = 0.0
+        let em_l = 0.0
+        let em_r = 0.0
+        let buckets: [f64; 128] = [0.0; 128]
+        let nb = 0u64
+        while nb < a.modes.len() {
+            let mb = a.modes[nb]
+            let eb = mb.amp * mb.amp
+            let pan = if mb.pan < -1.0 { -1.0 } else if mb.pan > 1.0 { 1.0 } else { mb.pan }
+            let ang = (pan + 1.0) * 0.7853981633974483
+            let (sn, cs) = std.f64.sin_cos(ang)
+            let gl2 = 2.0 * cs * cs
+            let gr2 = 2.0 * sn * sn
+            if is_fundamental_rank(mb.ratio) {
+                e_fund += eb
+                ef_l += eb * gl2
+                ef_r += eb * gr2
+            } else if is_mutation_rank(mb.ratio) {
+                e_mut += eb
+                em_l += eb * gl2
+                em_r += eb * gr2
+            } else {
+                e_harm += eb
+                let bi = rank_cluster_bucket(mb.ratio)
+                buckets[bi] += eb
+            }
+            nb += 1u64
+        }
+        let e_harm_max = 0.0
+        for bi in 0..128u64 {
+            if buckets[bi] > e_harm_max { e_harm_max = buckets[bi] }
+        }
+        let r_fund = if e_fund > 0.0 && e_harm_max > 0.0 {
+            let need = RANK_DOMINANCE * std.f64.sqrt(e_harm_max / e_fund)
+            if need > 1.0 { need } else { 1.0 }
+        } else { 1.0 }
+        // Mutation dominance is enforced per stereo channel (mutation ranks can be panned
+        // away from the fundamental in the fitted recordings), using the worst channel.
+        let m_l = if ef_l > 0.0 && em_l > 0.0 {
+            std.f64.sqrt(ef_l) / (MUTATION_DOMINANCE * std.f64.sqrt(em_l))
+        } else { 1.0 }
+        let m_r = if ef_r > 0.0 && em_r > 0.0 {
+            std.f64.sqrt(ef_r) / (MUTATION_DOMINANCE * std.f64.sqrt(em_r))
+        } else { 1.0 }
+        let m_min = if m_l < m_r { m_l } else { m_r }
+        let ratio_mut = if m_min < 1.0 { m_min } else { 1.0 }
+        let sm_raw = ratio_mut * r_fund
+        let sm_rel = if sm_raw < 1.0 { sm_raw } else { 1.0 }
+        let e_total = e_fund + e_harm + e_mut
+        let new_total = r_fund * r_fund * e_fund + e_harm + sm_rel * sm_rel * e_mut
+        let g = if new_total > 0.0 { std.f64.sqrt(e_total / new_total) } else { 1.0 }
+        let s_fund = r_fund * g
+        let s_harm = g
+        let s_mut = sm_rel * g
         let k = 0u64
         while k < N_MODES {
             if k < a.modes.len() {
                 let m = a.modes[k]
+                let rank_scale = if is_fundamental_rank(m.ratio) {
+                    s_fund
+                } else if is_mutation_rank(m.ratio) {
+                    s_mut
+                } else {
+                    s_harm
+                }
                 ratio.push(m.ratio)
-                amp.push(m.amp * AMP_SCALE)
+                amp.push(m.amp * AMP_SCALE * rank_scale)
                 tau.push(m.tau)
                 phase01.push(m.phase01)
                 pan.push(m.pan)
@@ -259,7 +365,8 @@ fn load_fit_tables(repo: str) -> Option<FitTables> needs { std.sys.Fs, std.sys.S
                 beam.push(m.beam)
                 pmoff.push(m.pmoff)
                 delay.push(m.delay)
-                let rv = if m.rise < 0.0001 { 0.0001 } else { m.rise }
+                let rv_raw = if m.rise < 0.0001 { 0.0001 } else { m.rise }
+                let rv = if is_fundamental_rank(m.ratio) && rv_raw > FUND_RISE_CAP { FUND_RISE_CAP } else { rv_raw }
                 rise.push(rv)
             } else {
                 ratio.push(1.0)

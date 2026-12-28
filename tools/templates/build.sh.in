@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-BLOOD='__BLOOD__'
+BLOOD="${BLOOD:-__BLOOD__}"
 "$BLOOD" build __PKG__ --emit staticlib -o libmgplugin.a
 UNAME=$(uname -s)
-CLAP_INC='__CLAP_INC__'
+CLAP_INC="${SOUNDMATCH_CLAP_INCLUDE:-__CLAP_INC__}"
 if [ "$UNAME" = "Darwin" ]; then
   cc -O2 -std=c11 -Wall -Wextra -DMG_NO_GUI -c shim.c -I"$CLAP_INC" -o shim.o
   mkdir -p 'dist/__NAME__.clap/Contents/MacOS'

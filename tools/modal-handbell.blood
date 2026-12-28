@@ -453,8 +453,8 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     }
     let build_sh = build_tpl
     build_sh = build_sh.replace("__PKG__", PKG_NAME)
-    build_sh = build_sh.replace("__BLOOD__", blood_bin)
-    build_sh = build_sh.replace("__CLAP_INC__", clap_inc)
+    build_sh = build_sh.replace("__BLOOD__", tools.modal_common.shell_home_expr(blood_bin))
+    build_sh = build_sh.replace("__CLAP_INC__", tools.modal_common.shell_home_expr(clap_inc))
     build_sh = build_sh.replace("__NAME__", o.name.clone())
     let build_path = tools.modal_common.join_path(proj, "build.sh")
     if !tools.modal_common.write_text(build_path, build_sh) {

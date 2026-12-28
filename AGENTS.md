@@ -12,7 +12,9 @@ blood check
 blood test -k soundmatch     # 22 tests
 blood test -k scoretodaw     # 5 tests
 blood test -k harness_logic  # 2 tests
-blood lint src harness scoretodaw modal_gui_linux tools
+blood test -k note_monotonic # 10 tests
+blood run note_monotonic.main --release   # pitch monotonicity across all 10 modal plugins
+blood lint src harness scoretodaw modal_gui_linux note_monotonic tools
 blood build soundmatch.main -o soundmatch
 blood build clap_harness.main -o clap_harness
 blood build scoretodaw.main -o scoretodaw_app
@@ -170,12 +172,25 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
   nested package dirs removed). Do not rely on `blood pkg add`; it clones the whole Blood
   repository and can fail on slow networks.
 - `workspace.blood`: `members: ["pkg/**", ".", "harness", "harness_logic", "scoretodaw",
-  "modal_gui_linux", "tools"]` — root `"."` is required or `src/` is ignored. Root `package.blood` has `src:
+  "modal_gui_linux", "tools", "note_monotonic"]` — root `"."` is required or `src/` is ignored. Root `package.blood` has `src:
   "src"` and caps `.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio`; deps `ui`,
   `ui.app`, `ui.desktop` with `allow_ffi: true`. Local workspace deps refuse `allow_callbacks`;
   plain `allow_ffi: true` suffices. `tools/package.blood` (`name: "tools"`, `src: "."`) is a
   Blood-only package of standalone generator mains (`tools.modal_gong.main`,
   `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`, `tools.modal_celesta.main`, `tools.modal_churchorgan.main`, `tools.modal_pipeorgan.main`, `tools.modal_marimba.main`, `tools.modal_vibraphone.main`, `tools.modal_dulcimer.main`) with the same caps.
+- `note_monotonic/` is a Blood workspace package (FFI symbols `dlopen/dlsym/dlclose/dlerror/@indirect`,
+  Linux `-ldl`) that dynamically loads built `.clap` binaries and asserts every upward half-step
+  raises estimated base pitch (default keys 24..108; `--keys A:B`; `--verbose`; exit 1 on any
+  failure). `logic.blood` holds FFT/estimator/defaults; `logic_tests.blood` has 10 unit tests.
+  Plugin discovery uses `$HOME/Library/Audio/Plug-Ins/CLAP`, `$HOME/.clap`, and
+  `SOUNDMATCH_EXPORT_DIR`/`$HOME/Documents/SoundMatch/*.source/dist` — no hard-coded user paths.
+- **Generated-build path helpers**: `tools/modal-common.shell_home_expr` and
+  `soundmatch.paths.shell_home_expr` replace a leading `$HOME` directory with literal `$HOME`
+  for generated `build.sh` files; templates use `BLOOD="${BLOOD:-...}"` and
+  `CLAP_INC="${SOUNDMATCH_CLAP_INCLUDE:-...}"`, so no `/Users/<name>` or `/home/<name>` is
+  baked into generated projects. `tools/modal-common.exists`/`home_dir`/`expand_user` and
+  `soundmatch.paths.resolve_*` resolve env overrides (`BLOOD`, `SOUNDMATCH_HOME`,
+  `SOUNDMATCH_CLAP_INCLUDE`, `SOUNDMATCH_EXPORT_DIR`) and Linux/macOS `$HOME` paths at runtime.
 - Tests needing files/processes use `provide { std.sys.Host } { ... }`. Non-entry mains should
   put needs on a private `fn run() needs { ... }` called inside `provide { std.sys.Host } { run() }`;
   putting needs directly on a non-entry main can force every Host capability.
@@ -884,6 +899,106 @@ numpy/Pillow and are optional (outputs checked in).
   Cocoa; the engine is covered by building the host (`blood build clap_harness.main`). CI's
   `check.yml` test job installs `libasound2-dev` and runs that build; the `lint` job lists both
   `harness` and `harness_logic`.
+
+## Repository layout
+
+```
+src/                     SoundMatch app (Blood)
+  synth.blood            instrument model (shared with generated plugins)
+  features.blood         STFT/band/envelope features + reward
+  optimizer.blood        CEM policy search, prior patch, pitch grid
+  io.blood               WAV codec, target loading/trim/normalize, platform playback
+  paths.blood            runtime path resolution
+  codegen.blood          generated CLAP plugin project (Blood + C shim) and build
+  main.blood             desktop UI (pkg/ui)
+  train-cli.blood        headless trainer
+  export-demo.blood      demo exporter for a fixed patch
+  profile.blood          reward probe / micro-benchmark
+scoretodaw/              ScoreToDAW app (Blood UI, Ollama client, DAWproject builder, CLI)
+  package.blood
+  main.blood             page browser, verification, analysis progress, report UI
+  cli.blood              headless verification + Ollama + export pipeline
+  ollama.blood           PageAnalysis JSON schema, prompt, request builder, response parsing
+  project.blood          DAWproject 1.0 project.xml/metadata.xml builder + report
+  pages.blood            PNG/JPG validation, page hints, order verification, output naming
+  analysis_tests.blood
+harness/                 CLAP Harness app (Blood UI + C host engine)
+  package.blood
+  main.blood             plugin browser, knob grid, keyboard, state/audio controls
+  host_engine.c          CLAP host + CoreAudio/ALSA engine exposed as hx_* C ABI
+  clap/                  vendored CLAP 1.2.2 headers for host_engine.c
+  harness_tests.blood
+modal_gui_linux/         Blood pkg/ui Linux plugin GUI helper (hero, knobs, TEST, IPC)
+tests/clap_host.c        standalone CLAP host harness for generated SoundMatch plugins
+tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell / MusicBox / Celesta / ChurchOrgan / PipeOrgan / Marimba / Vibraphone / Dulcimer
+tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
+note_monotonic/          Blood pitch-monotonicity integration test + logic unit tests
+plugins/                 one detailed README.md per plugin (hero image, model, params, metrics)
+tools/
+  package.blood          workspace member for the Blood modal generators (entry: module.main)
+  modal-common.blood     shared generator helpers (paths/process/formatting/templates)
+  modal-gong.blood       modal partial fitter + Blood/C/ObjC/macOS + Blood UI Linux generator
+  modal-chimes.blood     tubular-bell chimes generator (Blood DSP + C shim + Cocoa/Blood UI)
+  chimes_gui.m           Orchestral Chimes Cocoa GUI (hero, 14 knobs, tube-click, Test)
+  make_chimes_hero.py    ray-traced chimes stand + judge's gavel hero renderer
+  modal-handbell.blood   handbell modal + gyratory swing generator (Cocoa/Blood UI)
+  handbell_gui.m         Handbell Choir Cocoa GUI (hero, 18 knobs, Test)
+  make_handbell_hero.py  ray-traced handbell + swirl arcs hero renderer
+  modal-musicbox.blood   music-box plucked-comb modal generator (Cocoa/Blood UI)
+  musicbox_gui.m         Music Box Cocoa GUI (hero, 16 knobs, Test)
+  make_musicbox_hero.py  ray-traced wooden music box + comb/cylinder hero renderer
+  modal-celesta.blood    celesta metal-plate + felt-hammer modal generator (Cocoa/Blood UI)
+  celesta_gui.m          Celesta Cocoa GUI (hero, 13 knobs, Test)
+  make_celesta_hero.py   ray-traced ebony celesta + steel plates/keys hero renderer
+  modal-churchorgan.blood church organ sustained pipe-rank + reverb generator (Cocoa/Blood UI)
+  churchorgan_gui.m      Church Organ Cocoa GUI (hero, 17 knobs, Test)
+  make_churchorgan_hero.py ray-traced church organ facade/console hero renderer
+  modal-pipeorgan.blood  pipe organ sustained pipe-rank + reverb generator (Cocoa/Blood UI)
+  pipeorgan_gui.m        Pipe Organ Cocoa GUI (hero, 17 knobs, Test)
+  make_pipeorgan_hero.py ray-traced rose-window pipe organ facade/console hero renderer
+  modal-marimba.blood    marimba rosewood-bar modal generator (Cocoa/Blood UI)
+  marimba_gui.m          Marimba Cocoa GUI (hero, knobs, Test)
+  make_marimba_hero.py   ray-traced concert marimba + mallets hero renderer
+  modal-vibraphone.blood vibraphone aluminum-bar modal generator (Cocoa/Blood UI)
+  vibraphone_gui.m       Vibraphone Cocoa GUI (hero, knobs, Test)
+  make_vibraphone_hero.py ray-traced vibraphone + motor/resonators hero renderer
+  modal-dulcimer.blood   hammered dulcimer string modal generator (Cocoa/Blood UI)
+  dulcimer_gui.m         Dulcimer Cocoa GUI (hero, knobs, Test)
+  make_dulcimer_hero.py  ray-traced hammered dulcimer + hammers hero renderer
+  modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
+  templates/             generated plugin/shim build templates (*.in)
+  modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
+  modal_gui_linux.c      Linux CLAP GUI backend (spawns helper, X11 embed, IPC)
+  modal-linux-gui.blood  builds/stages the Blood pkg/ui Linux helper for generators
+  make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
+  make_blood_clap_mascot.py  ten plugin hero medallions + glossy blood drop mascot renderer
+  make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
+  package_apps.sh        packages SoundMatch.app, CLAP Harness.app and ScoreToDAW.app bundles
+  build_apps.sh          builds all three apps and packages them
+  validate_plugin.sh     C host + clap-validator on a SoundMatch .clap (macOS bundle or Linux .so)
+  validate_modal.sh      C host + clap-validator on a modal .clap (macOS bundle or Linux .so)
+  validate_modal_gui.sh  Xvfb X11 embedding + knob IPC test for Linux modal Blood GUIs
+  install_plugin.sh      copies a .clap locally (~/Library/... or ~/.clap) or scp to a macOS host
+assets/icons/            SoundMatch.icns, CLAPHarness.icns, ScoreToDAW.icns (+ PNG previews)
+assets/modal_gong_hero.*  ray-traced 2x gong hero image embedded in ModalGong GUI
+assets/chimes_hero.*      ray-traced 2x chimes stand + gavel hero embedded in Chimes GUI
+assets/handbell_hero.*    ray-traced 2x handbell + swirl arcs hero embedded in Handbell GUI
+assets/musicbox_hero.*    ray-traced 2x music box + comb/cylinder hero embedded in Music Box GUI
+assets/celesta_hero.*     ray-traced 2x celesta + steel plates/keys hero embedded in Celesta GUI
+assets/churchorgan_hero.* ray-traced 2x church organ facade/console hero embedded in Church Organ GUI
+assets/pipeorgan_hero.*  ray-traced 2x rose-window pipe organ facade/console hero embedded in Pipe Organ GUI
+assets/marimba_hero.*    ray-traced 2x concert marimba + mallets hero embedded in Marimba GUI
+assets/vibraphone_hero.* ray-traced 2x vibraphone + motor/resonators hero embedded in Vibraphone GUI
+assets/dulcimer_hero.*   ray-traced 2x hammered dulcimer + hammers hero embedded in Dulcimer GUI
+assets/*_hero.rgba        1040x660 raw RGBA hero images uploaded by the Linux Blood GUI helper
+                           (derived from the checked-in hero JPEGs with Pillow)
+assets/blood-clap-mascot.png  2048x2048 mascot: all ten CLAP plugin hero artworks around a blood drop
+                           (rendered by tools/make_blood_clap_mascot.py)
+vendor/clap/             official CLAP 1.2.2 headers (MIT, see vendor/clap/LICENSE)
+pkg/                     vendored Blood UI packages (MIT, see pkg/LICENSE.blood)
+testdata/                pluck.wav, bell.wav fixtures
+LICENSE                  Apache License 2.0 for this repository
+```
 
 ## App bundles, icons, mascot
 

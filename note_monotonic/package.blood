@@ -1,0 +1,15 @@
+/// note_monotonic: render every MIDI key of the modal CLAP plugins (loaded dynamically via
+/// dlopen/dlsym) and assert that every upward half-step raises the perceived base frequency.
+/// Run with `blood run note_monotonic.main -- [plugins...] [--keys A:B] [--tol T] [--verbose]`.
+Package {
+    name: "note_monotonic"
+    src: "."
+    entry: "note_monotonic.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: ["dlopen", "dlsym", "dlclose", "dlerror", "@indirect"]
+        linux: Link {
+            libs: ["dl"]
+        }
+    }
+}
