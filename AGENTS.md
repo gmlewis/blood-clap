@@ -730,6 +730,15 @@ numpy/Pillow and are optional (outputs checked in).
   stereo new/ref .84–.92/.79–.89, attack/decay windows within a few % through .5 s; tails
   >2.4 s slightly long in quiet low notes (≤.3e-3 RMS absolute). C3/C4 lowest (dense high
   partials vs 112-mode cap). Report `/tmp/dulcimer-fit/REPORT.md`.
+- **Pitch monotonicity fix**: C2/C3/C4 raw anchors had fundamentals −19..−27 dB below 2x/4x
+  harmonics, so F#4→G4 (keys 66→67) switched from 2x-locked C4 anchor to fundamental-led C5
+  anchor (739.99→392.00 Hz, −11 st octave drop). `load_fit_tables` now normalizes each
+  anchor's decay-window fundamental rank energy (`0.90<ratio<1.15`) to equal the strongest
+  upper-harmonic cluster (`FUND_DOMINANCE=1.0`, `mode_window_energy` over 0.05–1.05 s) with
+  one common scale preserving total modal energy; boosts C2 x35.8, C3 x33.8, C4 x17.8,
+  C5 x1.33, B5 x1.51, C6/C7 ~1.0. `blood run note_monotonic.main -- Dulcimer` PASS 84/84
+  (keys 24..108); spectral cosine vs recordings C2 .987→.851, C3 .967→.817, C4 .945→.785,
+  C5–C7 nearly unchanged; loudness held within ±0.7 dB.
 - **GUI** (`tools/dulcimer_gui.m`): 1040×660 hero with ray-traced hammered dulcimer —
   figured amber-koa trapezoid soundboard, rosewood bindings/purfling/marquetry, three carved
   rosette soundholes, two staggered trapezoid bridges with boxwood saddles, 23 courses of
@@ -789,6 +798,21 @@ numpy/Pillow and are optional (outputs checked in).
   mean error across all four windows (RT60 ~5.7s); note-off dry+reverb decays to silence
   for modal_host. C2/C6 reference tails remain longer/beating; C5/C6 tail plateau not
   exactly reproduced by generic reverb.
+- **Pitch monotonicity fix**: raw fitted anchors had inconsistent 8'-vs-upper-rank balance
+  (C2 4' dominant vs C3 8' dominant; C4 4' dominant vs C5 8' dominant) and slow 8' rises
+  (Pipe C4 1.85 s), so nearest-anchor switches at F#2→G2 (42/43) and F#4→G4 (66/67) dropped
+  perceived base pitch an octave. `load_fit_tables` normalizes rank groups: 8' fundamental
+  `0.78<ratio<1.25`, non-harmonic mutations (`ratio<0.78` or >0.20 from integer), upper
+  harmonic clusters bucketed per quarter-octave; Church Organ `RANK_DOMINANCE=2.2`,
+  `MUTATION_DOMINANCE=4.0` per stereo channel, `FUND_RISE_CAP=0.5 s`; Pipe Organ
+  `RANK_DOMINANCE=1.0`, `MUTATION_DOMINANCE=2.0`, `FUND_RISE_CAP=0.35 s`; total modal
+  energy restored exactly, relative upper-rank balance preserved. Templates lower the
+  frequency guard to 5 Hz for full 0..127 MIDI. `blood run note_monotonic.main -- ChurchOrgan
+  PipeOrgan` PASS 84/84 each (keys 24..108; 127/127 for 0..127). Fidelity trade-off vs raw
+  recordings (steady spectral cosine, old→new): Church C2 .937→.636, C3 .964→.939,
+  C4 .930→.868, C5 .954→.868, B5 .966→.804, C6 .884→.708, C7 .963→.832; Pipe C2 .984→.832,
+  C3 .987→.959, C4 .980→.895, C5 .987→.894, B5 .991→.932, C6 .992→.820, C7 .976→.962
+  (unambiguous fundamental requires rebalancing weak-fundamental anchors).
 - **GUI** (`tools/churchorgan_gui.m`): 1040×660 hero window with gilded 19-pipe facade,
   carved oak case, walnut console with stop jambs/20 ivory drawknobs, three terraced manuals
   (white and black keys all visible), music desk, pedals, stained-glass window
@@ -832,6 +856,10 @@ numpy/Pillow and are optional (outputs checked in).
   −3 dB knee). Non-stationary rank beating/breathing (0.6–1.4 Hz plus 2.5–4.5 Hz in
   C5–C7) is approximated by split modes + slow tremulant; C7 late tail plateau/beating
   not reproduced. 8 voices ≈4.3% one core. Full analysis in `/tmp/po-fit/REPORT.md`.
+  Pitch monotonicity normalization in `load_fit_tables` uses same rank grouping as Church
+  Organ (`RANK_DOMINANCE=1.0`, `MUTATION_DOMINANCE=2.0`, `FUND_RISE_CAP=0.35 s`) and a 5 Hz
+  template frequency guard; note_monotonic passes 84/84 (24..108) and 127/127 (0..127);
+  see Church Organ bullet for spectral-cosine trade-off numbers.
 - **GUI** (`tools/pipeorgan_gui.m`): 1040×660 hero window with ray-traced rose-window pipe
   organ — three-bay gothic-revival facade (7 silver center pipes, 5 gilded brass pipes per
   wing) in front of a glowing rose window, mahogany console, three terraced manuals with
