@@ -10,12 +10,12 @@ synthesizer plugins** and **macOS desktop music tools**.
 
 | Component | macOS 15+ (Apple Silicon) | Linux x86-64 |
 |---|---|---|
-| **Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta** CLAP plugins | Cocoa GUI or headless (`--no-gui`) | **Blood `pkg/ui` GUI** (X11 embedded/XEmbed in Bitwig or floating; requires wgpu-native/Vulkan) or headless (`--no-gui`) |
+| **Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ** CLAP plugins | Cocoa GUI or headless (`--no-gui`) | **Blood `pkg/ui` GUI** (X11 embedded/XEmbed in Bitwig or floating; requires wgpu-native/Vulkan) or headless (`--no-gui`) |
 | Plugins exported by SoundMatch | `.clap` bundle directory | `.clap` shared object |
 | **SoundMatch.app**, **CLAP Harness.app**, **ScoreToDAW.app** | Supported and tested; `.app` bundles with icons | Blood sources compile, but the `pkg/ui` Linux desktop renderer needs wgpu-native and the apps are macOS-first (not GUI-tested end-to-end) |
 | C host validators (`tests/modal_host.c`, `tests/clap_host.c`, `clap-validator`) | Supported | Supported |
 
-**CLAP plugins are the cross-platform part of this repo.** The five source-generated modal
+**CLAP plugins are the cross-platform part of this repo.** The six source-generated modal
 plugins are built by Blood generators under `tools/` (Blood DSP + C CLAP shim + GUI), and the
 Linux GUI is a Blood `pkg/ui` helper embedded into the host X11 window. See
 [Building the modal CLAP plugins](#building-the-modal-clap-plugins-macos-and-linux) and
@@ -65,13 +65,14 @@ blood build scoretodaw.main -o scoretodaw_app
 ## Quick start (CLAP plugins, macOS and Linux)
 
 ```sh
-# Build ALL FIVE modal plugins into ~/Documents/SoundMatch:
+# Build ALL SIX modal plugins into ~/Documents/SoundMatch:
 tools/build_modal_plugins.sh
 # ...or build them individually with Blood (Modal Gong uses the checked-in fit table):
 blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_musicbox.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_celesta.main  -- --out ~/Documents/SoundMatch
+blood run tools.modal_churchorgan.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch
 # re-fit Modal Gong from a new recording instead (pure Blood; --release is faster):
 blood run --release tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
@@ -400,6 +401,53 @@ blood run tools.modal_celesta.main -- --out ~/Documents/SoundMatch
 - Add `--no-gui` for a headless build or `--no-build` to only write the generated project.
   Validate with `tools/validate_modal.sh <bundle>`.
 
+## Church Organ (sustained pipe-rank synth)
+
+A sustained multi-rank church organ synthesizer fitted from the seven supplied
+`ChurchOrganC2/C3/C4/C5/B5/C6/C7` recordings (scientific pitch names; anchors at MIDI
+36/48/60/72/83/84/96). Fit data is checked in at `assets/churchorgan_fit.json`.
+
+```sh
+blood run tools.modal_churchorgan.main -- --out ~/Documents/SoundMatch
+```
+
+- **Model**: seven per-register sustained pipe-rank tables (up to 112 oscillators × 32
+  voices). Unlike the decaying modal plugins, held notes sustain indefinitely at constant
+  amplitude until note-off; each voice uses fitted harmonic/mixture components (16', 8',
+  4', 2⅔', 2', 1⅓', 1', mutations, mixtures up to ~8.4 kHz) with per-mode stereo pan/phase.
+  Stop-level macros (16', 8', 4', Mixture) scale rank groups; Celeste scales chorus/satellite
+  partner modes; Brightness tilts the spectrum.
+- **Rank speech**: every mode has an exponential/smoothstep onset rise fitted from the
+  recording's per-rank attack times (high mixture ranks speak first, 16'/8' low pipes bloom
+  later); Attack scales all speech times. A subtle per-anchor band-limited chiff layer
+  (SVF noise, 20+80 ms envelopes) covers the early inharmonic speech residual.
+- **Release + church reverb**: note-off triggers a per-voice release (default ~0.34 s) into
+  a shared stereo church reverb: 8-stage series allpass chain per channel with long delays
+  (67–158 ms) and flat magnitude response, RT60 ≈5.7 s, with a one-pole low-pass on the
+  return to darken the late tail. Slow breathing/tremulant is available via Trem Rate/Depth
+  (default Depth 15%, Rate ~0.63 Hz).
+- **17 parameters**: Volume, Tune, 16' Level, 8' Level, 4' Level, Mixture, Brightness,
+  Attack, Release, Chiff, Chiff Tone, Celeste, Tone, Width, Trem Rate, Trem Depth, Room.
+  Defaults: Volume .5, Tune .5 (anchors retain measured A≈442 Hz tuning offsets), stop
+  levels .5 (=1.0×), Brightness .5, Attack .5, Release .4, Chiff .5, Chiff Tone .5,
+  Celeste .5 (=1.0×), Tone 1.0 bypass, Width .5, Trem Rate .5, Trem Depth .15, Room .5.
+  State size is 524288 bytes.
+- **Match to recordings**: sustain spectral cosine 0.94–0.967, RMS ratio 0.92–1.08, stereo
+  L/R correlation 0.91–0.98 vs recording 0.93–0.98, attack 0–500 ms envelopes within a few
+  dB, and release/reverb tail windows within ~2.7 dB mean error (RT60 ~5.7 s, diffuse). The
+  recordings' long non-stationary rank beating/breathing is approximated by the fitted
+  chorus components plus optional tremulant; waveform correlation during sustain is
+  0.82–0.92.
+- **GUI**: 1040×660 hero window with a ray-traced church organ interior — gilded pipe
+  facade, carved oak case, walnut console with stop jambs and ivory drawknobs, three terraced
+  manuals with visible white and black keys, music desk, pedals, stained-glass window
+  (`tools/make_churchorgan_hero.py` → `assets/churchorgan_hero.png/.jpg/.rgba`). 17 knobs
+  in a compact 3×6 grid (last two centered); **TEST · PLAY C4** (key 60; clicking the organ
+  also plays C4). Linux Blood `pkg/ui` helper dispatches `MODAL_GUI_NPARAMS=17` as kind
+  `churchorgan`.
+- Add `--no-gui` for a headless build or `--no-build` to only write the generated project.
+  Validate with `tools/validate_modal.sh <bundle>`.
+
 ## Try plugins in Bitwig Studio
 
 Copy a built plugin into your user CLAP folder (`~/Library/Audio/Plug-Ins/CLAP` on macOS,
@@ -414,7 +462,7 @@ tools/install_plugin.sh path/to/Some.clap user@host
 objects locally; the optional second argument is macOS/`scp`-oriented. CLAP Harness also scans
 `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, and `CLAP_PATH`.
 
-The modal plugins (`ModalGong.clap`, `OrchestralChimes.clap`, `HandbellChoir.clap`, `MusicBox.clap`, `Celesta.clap`) are built by
+The modal plugins (`ModalGong.clap`, `OrchestralChimes.clap`, `HandbellChoir.clap`, `MusicBox.clap`, `Celesta.clap`, `ChurchOrgan.clap`) are built by
 the generators above. SoundMatch plugins (`SoundMatch-bell-wav.clap`, `SoundMatch-pluck-wav.clap`)
 are generated from `testdata/bell.wav` and `testdata/pluck.wav` with SoundMatch.app or the headless
 trainer. In Bitwig: rescan plugins, add the instrument on an instrument track, play notes
@@ -448,7 +496,7 @@ buttons instead.
 |---|---|---|
 | SoundMatch.app, CLAP Harness.app, ScoreToDAW.app | Supported and tested | Blood sources build, but the `pkg/ui` Linux renderer needs wgpu-native v29 headers/libraries (not bundled); the desktop apps are not supported out of the box on Linux |
 | SoundMatch-exported `.clap` plugins | Supported (`<Name>.clap/Contents/MacOS/<Name>` bundle directory) | Supported (`dist/<Name>.clap` shared object file) |
-| Modal Gong / Orchestral Chimes / Handbell Choir / Music Box / Celesta | Supported (Cocoa GUI, or headless with `--no-gui`) | Supported with a **Blood `pkg/ui` GUI** (`dist/<Name>.clap` + `<Name>-gui` + `<Name>.rgba`; X11 embedded or floating) when wgpu-native v29 is available; otherwise headless / `--no-gui` |
+| Modal Gong / Orchestral Chimes / Handbell Choir / Music Box / Celesta / Church Organ | Supported (Cocoa GUI, or headless with `--no-gui`) | Supported with a **Blood `pkg/ui` GUI** (`dist/<Name>.clap` + `<Name>-gui` + `<Name>.rgba`; X11 embedded or floating) when wgpu-native v29 is available; otherwise headless / `--no-gui` |
 | `tools/validate_plugin.sh`, `tools/validate_modal.sh` | Supported | Supported (auto-detects bundle directory vs shared object) |
 | `tools/install_plugin.sh` | `~/Library/Audio/Plug-Ins/CLAP` | `~/.clap` |
 | CLAP Harness native host engine (`host_engine.c`) | CoreAudio AudioQueue | ALSA (`libasound2-dev`); compiled and smoke-tested loading a Linux plugin and rendering audio |
@@ -457,8 +505,8 @@ Tested end-to-end on **macOS 15+ Apple Silicon** (Blood 0.0.23–0.0.25, Clang 1
 **Linux Mint 22.3 / Ubuntu 24.04 x86-64** (GCC 13 / Clang 18, Blood 0.0.24, wgpu-native
 v29.0.1.1, Vulkan lavapipe): the original three modal plugins and SoundMatch-exported plugins build on
 Linux and pass the C host harnesses plus `clap-validator` (35/44, 0 failed, 9 skipped);
-Music Box and Celesta share the same generator/Linux GUI helper framework and are validated
-on macOS with `tests/modal_host.c`. On
+Music Box, Celesta and Church Organ share the same generator/Linux GUI helper framework and
+are validated on macOS with `tests/modal_host.c`. On
 Linux the modal plugins build with a **Blood `pkg/ui` GUI** embedded into the host X11 window
 (XEmbed) or shown as a floating window; knob/test IPC, host rescan/flush/request_process
 callbacks, hide/show, and destroy were verified under Xvfb with a C X11 CLAP GUI host. The
@@ -530,7 +578,7 @@ cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o \
 Quick builds from the repo root (macOS or Linux with `blood` and a C compiler):
 
 ```sh
-# one command for all five (Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta):
+# one command for all six (Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ):
 tools/build_modal_plugins.sh                 # -> ~/Documents/SoundMatch
 tools/build_modal_plugins.sh --no-gui /tmp/out
 
@@ -565,7 +613,7 @@ The Linux modal GUI is generated by the Blood package `modal_gui_linux/` using t
 - The helper is a sibling executable `<Name>-gui` next to `<Name>.clap`, with a raw
   1040×660 RGBA hero image `<Name>.rgba` (`assets/*_hero.rgba`). It draws the ray-traced hero,
   title/subtitle, custom canvas knobs with the same value formatters as the Cocoa GUI, and a
-  **TEST** button (D2 for Gong, C4 for Chimes/Handbell/Music Box/Celesta); clicking the artwork also strikes.
+  **TEST** button (D2 for Gong, C4 for Chimes/Handbell/Music Box/Celesta/Church Organ); clicking the artwork also strikes/plays.
 - `modal_shim.c` advertises `CLAP_WINDOW_API_X11` (and floating Wayland). On `set_parent`, the
   shim receives the host X11 parent XID and passes it to the helper via
   `BLOOD_UI_X11_PARENT`; the vendored `pkg/ui` X11 backend creates the window as a child of
@@ -594,18 +642,19 @@ blood run --release soundmatch.train_cli.main -- testdata/pluck.wav /tmp/out 120
 # validate a SoundMatch-generated plugin (macOS bundle or Linux .clap shared object)
 tools/validate_plugin.sh /tmp/out/SoundMatch-pluck-wav.source/dist/SoundMatch-pluck-wav.clap
 
-# validate a modal plugin (ModalGong / OrchestralChimes / HandbellChoir / MusicBox / Celesta) on macOS or Linux
+# validate a modal plugin (ModalGong / OrchestralChimes / HandbellChoir / MusicBox / Celesta / ChurchOrgan) on macOS or Linux
 tools/validate_modal.sh ~/Documents/SoundMatch/HandbellChoir.source/dist/HandbellChoir.clap
 tools/validate_modal.sh ~/Documents/SoundMatch/HandbellChoir.source/dist/HandbellChoir.clap/Contents/MacOS/HandbellChoir
 tools/validate_modal.sh ~/Documents/SoundMatch/MusicBox.source/dist/MusicBox.clap
 tools/validate_modal.sh ~/Documents/SoundMatch/Celesta.source/dist/Celesta.clap
+tools/validate_modal.sh ~/Documents/SoundMatch/ChurchOrgan.source/dist/ChurchOrgan.clap
 ```
 
 Both scripts compile the C host with `-lm -ldl` (needed on Linux) and, when `clap-validator`
 is on `PATH`, run it against the bundle/shared object; otherwise they print an install hint.
 
 `clap-validator` is optional: `cargo install --git https://github.com/free-audio/clap-validator --locked`.
-`tests/modal_host.c` adapts to each modal plugin's parameter count (12+; current 13/14/15/16/18 params).
+`tests/modal_host.c` adapts to each modal plugin's parameter count (12+; current 13 celesta/14 chimes/15 gong/16 music box/17 church organ/18 handbell params).
 
 ## How it works
 
@@ -678,7 +727,7 @@ harness/                 CLAP Harness app (Blood UI + C host engine)
   harness_tests.blood
 modal_gui_linux/         Blood pkg/ui Linux plugin GUI helper (hero, knobs, TEST, IPC)
 tests/clap_host.c        standalone CLAP host harness for generated SoundMatch plugins
-tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell / MusicBox / Celesta
+tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell / MusicBox / Celesta / ChurchOrgan
 tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
 tools/
   package.blood          workspace member for the Blood modal generators (entry: module.main)
@@ -696,6 +745,9 @@ tools/
   modal-celesta.blood    celesta metal-plate + felt-hammer modal generator (Cocoa/Blood UI)
   celesta_gui.m          Celesta Cocoa GUI (hero, 13 knobs, Test)
   make_celesta_hero.py   ray-traced ebony celesta + steel plates/keys hero renderer
+  modal-churchorgan.blood church organ sustained pipe-rank + reverb generator (Cocoa/Blood UI)
+  churchorgan_gui.m      Church Organ Cocoa GUI (hero, 17 knobs, Test)
+  make_churchorgan_hero.py ray-traced church organ facade/console hero renderer
   modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
   templates/             generated plugin/shim build templates (*.in)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
@@ -716,6 +768,7 @@ assets/chimes_hero.*      ray-traced 2x chimes stand + gavel hero embedded in Ch
 assets/handbell_hero.*    ray-traced 2x handbell + swirl arcs hero embedded in Handbell GUI
 assets/musicbox_hero.*    ray-traced 2x music box + comb/cylinder hero embedded in Music Box GUI
 assets/celesta_hero.*     ray-traced 2x celesta + steel plates/keys hero embedded in Celesta GUI
+assets/churchorgan_hero.* ray-traced 2x church organ facade/console hero embedded in Church Organ GUI
 assets/*_hero.rgba        1040x660 raw RGBA hero images uploaded by the Linux Blood GUI helper
                            (derived from the checked-in hero JPEGs with Pillow)
 assets/blood-clap-mascot.png  2048x2048 mascot: the three hero artworks around a blood drop

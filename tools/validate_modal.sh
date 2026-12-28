@@ -1,5 +1,5 @@
 #!/bin/sh
-# Validate a modal .clap plugin (ModalGong / OrchestralChimes / HandbellChoir / MusicBox / Celesta) without a DAW.
+# Validate a modal .clap plugin (ModalGong / OrchestralChimes / HandbellChoir / MusicBox / Celesta / ChurchOrgan) without a DAW.
 #   tools/validate_modal.sh path/to/Some.clap
 # Works with macOS .clap bundles (Foo.clap/Contents/MacOS/Foo) and Linux shared objects
 # (Foo.clap). Runs tests/modal_host.c and, when installed, clap-validator.

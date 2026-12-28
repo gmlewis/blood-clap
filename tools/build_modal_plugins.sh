@@ -1,9 +1,9 @@
 #!/bin/sh
-# Rebuild all five modal CLAP plugins (ModalGong, OrchestralChimes, HandbellChoir, MusicBox,
-# Celesta) from the sources in this repo. No external recordings are required: ModalGong uses
-# the fitted modal table in assets/modal_gong_fit.json, Handbell Choir uses the four
-# per-register tables in assets/handbell_fit.json, Music Box and Celesta use seven per-register
-# tables in assets/musicbox_fit.json and assets/celesta_fit.json, and Chimes is procedural.
+# Rebuild all six modal CLAP plugins (ModalGong, OrchestralChimes, HandbellChoir, MusicBox,
+# Celesta, ChurchOrgan) from the sources in this repo. No external recordings are required:
+# ModalGong uses assets/modal_gong_fit.json; Handbell Choir uses assets/handbell_fit.json;
+# Music Box, Celesta and Church Organ use assets/musicbox_fit.json, assets/celesta_fit.json
+# and assets/churchorgan_fit.json; Chimes is procedural.
 #
 # Usage: tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]
 #   OUT_DIR defaults to ~/Documents/SoundMatch
@@ -37,8 +37,10 @@ BLOOD_BIN="${BLOOD:-blood}"
 "$BLOOD_BIN" run tools.modal_musicbox.main -- --out "$OUT" $NO_GUI
 # shellcheck disable=SC2086
 "$BLOOD_BIN" run tools.modal_celesta.main -- --out "$OUT" $NO_GUI
+# shellcheck disable=SC2086
+"$BLOOD_BIN" run tools.modal_churchorgan.main -- --out "$OUT" $NO_GUI
 
-for name in ModalGong OrchestralChimes HandbellChoir MusicBox Celesta; do
+for name in ModalGong OrchestralChimes HandbellChoir MusicBox Celesta ChurchOrgan; do
   bundle="$OUT/$name.source/dist/$name.clap"
   if [ -d "$bundle" ] || [ -f "$bundle" ]; then
     printf 'Built %s\n' "$bundle"

@@ -136,6 +136,27 @@ fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
         add_param(mut s, "Tone", 1.00f32)
         add_param(mut s, "Width", 0.50f32)
         add_param(mut s, "Room", 0.00f32)
+    } else if np == 17u64 {
+        s.kind = "churchorgan"
+        s.title = "CHURCH ORGAN"
+        s.subtitle = "PIPE RANK & CELESTE SYNTHESIZER"
+        add_param(mut s, "Volume", 0.50f32)
+        add_param(mut s, "Tune", 0.50f32)
+        add_param(mut s, "16' Level", 0.50f32)
+        add_param(mut s, "8' Level", 0.50f32)
+        add_param(mut s, "4' Level", 0.50f32)
+        add_param(mut s, "Mixture", 0.50f32)
+        add_param(mut s, "Brightness", 0.50f32)
+        add_param(mut s, "Attack", 0.50f32)
+        add_param(mut s, "Release", 0.40f32)
+        add_param(mut s, "Chiff", 0.50f32)
+        add_param(mut s, "Chiff Tone", 0.50f32)
+        add_param(mut s, "Celeste", 0.50f32)
+        add_param(mut s, "Tone", 1.00f32)
+        add_param(mut s, "Width", 0.50f32)
+        add_param(mut s, "Trem Rate", 0.50f32)
+        add_param(mut s, "Trem Depth", 0.15f32)
+        add_param(mut s, "Room", 0.50f32)
     } else {
         s.kind = "handbell"
         s.title = "HANDBELL CHOIR"
@@ -277,6 +298,23 @@ fn format_value(s: AppState, idx: u64, x: f32) -> str {
         if idx == 10u64 { return fmt_hz(map_log(p, 150.0f32, 18000.0f32)) }
         if idx == 11u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
         if idx == 12u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+    } else if s.kind == "churchorgan" {
+        if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
+        if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
+        if idx == 2u64 || idx == 3u64 || idx == 4u64 || idx == 5u64 {
+            return "${std.text.fmt_f32_fixed(map_log(p, 0.25f32, 4.0f32), 2u64)}×"
+        }
+        if idx == 6u64 { return "${fmt_signed((p - 0.5f32) * 24.0f32, 1u64)} dB/o" }
+        if idx == 7u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.25f32, 4.0f32), 2u64)}×" }
+        if idx == 8u64 { return fmt_ms(map_log(p, 0.05f32, 6.0f32)) }
+        if idx == 9u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+        if idx == 10u64 { return "${std.text.fmt_f32_fixed(0.4f32 + 1.2f32 * p, 2u64)}×" }
+        if idx == 11u64 { return "${std.text.fmt_f32_fixed(0.25f32 + 1.50f32 * p, 2u64)}×" }
+        if idx == 12u64 { return fmt_hz(map_log(p, 150.0f32, 18000.0f32)) }
+        if idx == 13u64 { return "${std.text.fmt_f32_fixed(p * 200.0f32, 0u64)}%" }
+        if idx == 14u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.2f32, 2.0f32), 2u64)} Hz" }
+        if idx == 15u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
+        if idx == 16u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
     } else {
         if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
         if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
@@ -445,13 +483,13 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     }
                 }
                 v.space()
-                let test_label = if s.kind == "gong" { "TEST  ·  STRIKE D2" } else if s.kind == "musicbox" { "TEST  ·  PLUCK C4" } else { "TEST  ·  STRIKE C4" }
+                let test_label = if s.kind == "gong" { "TEST  ·  STRIKE D2" } else if s.kind == "musicbox" { "TEST  ·  PLUCK C4" } else if s.kind == "churchorgan" { "TEST  ·  PLAY C4" } else { "TEST  ·  STRIKE C4" }
                 ui.kit.button(mut v, "test", test_label, ui.kit.ButtonStyle {
                     kind: .Primary
                     size: .Md
                     radius: 10.0f32
                 }, .Dark, Msg.Test)
-                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else if s.kind == "musicbox" { "Click the music box or TEST to pluck C4" } else if s.kind == "celesta" { "Click the celesta or TEST to strike C4" } else { "Click the handbell or TEST to strike C4" }
+                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else if s.kind == "musicbox" { "Click the music box or TEST to pluck C4" } else if s.kind == "celesta" { "Click the celesta or TEST to strike C4" } else if s.kind == "churchorgan" { "Click the organ or TEST to play C4" } else { "Click the handbell or TEST to strike C4" }
                 v.text("hint", hint, footer_st)
             }
         }
