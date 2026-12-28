@@ -1,0 +1,785 @@
+/// Vibraphone: tuned aluminum-bar modal synthesis with mallet strike, motor tremolo,
+/// bar overtone structure, and optional stereo room.
+namespace modalgong_plugin
+
+pub const N_MODES: u64 = __NMODES__u64
+pub const N_VOICES: u64 = __NVOICES__u64
+pub const N_PARAMS: u64 = __NPARAMS__u64
+pub const MODAL_GAIN: f32 = __MODAL_GAIN__
+
+pub const P_VOLUME: u64 = 0u64
+pub const P_TUNE: u64 = 1u64
+pub const P_BRIGHT: u64 = 2u64
+pub const P_DECAY: u64 = 3u64
+pub const P_RELEASE: u64 = 4u64
+pub const P_ATTACK: u64 = 5u64
+pub const P_HAMMER: u64 = 6u64
+pub const P_HAMMER_TONE: u64 = 7u64
+pub const P_SHIMMER: u64 = 8u64
+pub const P_STRETCH: u64 = 9u64
+pub const P_TONE: u64 = 10u64
+pub const P_WIDTH: u64 = 11u64
+pub const P_ROOM: u64 = 12u64
+pub const P_MOTOR_RATE: u64 = 13u64
+pub const P_MOTOR_DEPTH: u64 = 14u64
+
+pub const PARAM_NAMES: [str; __NPARAMS__] = [
+__PARAM_NAMES__
+]
+
+const PI_F32: f32 = 3.14159265
+const INV_TAU_F32: f32 = 0.15915494
+
+// Seven fitted per-register modal tables (C2, C3, C4, C5, B5, C6, C7), each with up to
+// __SLOTS__ slots: slowly decaying vibraphone bar partials plus fast mallet-transient modes.
+// A note plays the nearest anchor's table transposed to its pitch; anchor notes reproduce all
+// fitted frequencies, amplitudes, decay times, phases, stereo pan and inter-channel phase.
+const ANCHORS: u64 = __NANCHORS__u64
+const SLOTS: u64 = __SLOTS__u64
+const ANCHOR_KEYS: [i32; __NANCHORS__] = __ANCHOR_KEYS__
+const ANCHOR_COUNTS: [u64; __NANCHORS__] = __ANCHOR_COUNTS__
+const ANCHOR_NOISE_FC: [f32; __NANCHORS__] = [
+__ANCHOR_NOISE_FC__
+]
+const ANCHOR_NOISE_Q: [f32; __NANCHORS__] = [
+__ANCHOR_NOISE_Q__
+]
+const ANCHOR_NOISE_SLOW: [f32; __NANCHORS__] = [
+__ANCHOR_NOISE_SLOW__
+]
+const ANCHOR_NOISE_GAIN: [f32; __NANCHORS__] = [
+__ANCHOR_NOISE_GAIN__
+]
+const ANCHOR_GLIDE_CENTS: [f32; __NANCHORS__] = [
+__ANCHOR_GLIDE_CENTS__
+]
+const ANCHOR_GLIDE_TAU: [f32; __NANCHORS__] = [
+__ANCHOR_GLIDE_TAU__
+]
+const ANCHOR_MOTOR_RATE: [f32; __NANCHORS__] = [
+__ANCHOR_MOTOR_RATE__
+]
+const ANCHOR_MOTOR_DEPTH: [f32; __NANCHORS__] = [
+__ANCHOR_MOTOR_DEPTH__
+]
+const ANCHOR_MOTOR_PHASE: [f32; __NANCHORS__] = [
+__ANCHOR_MOTOR_PHASE__
+]
+const TABLE_RATIO: [f32; __NTABLE__] = [
+__TABLE_RATIO__
+]
+const TABLE_AMP: [f32; __NTABLE__] = [
+__TABLE_AMP__
+]
+const TABLE_TAU: [f32; __NTABLE__] = [
+__TABLE_TAU__
+]
+const TABLE_PHASE01: [f32; __NTABLE__] = [
+__TABLE_PHASE01__
+]
+const TABLE_PAN: [f32; __NTABLE__] = [
+__TABLE_PAN__
+]
+const TABLE_PARTNER: [f32; __NTABLE__] = [
+__TABLE_PARTNER__
+]
+const TABLE_BEAM: [f32; __NTABLE__] = [
+__TABLE_BEAM__
+]
+const TABLE_PMOFF: [f32; __NTABLE__] = [
+__TABLE_PMOFF__
+]
+const TABLE_RCOS: [f32; __NTABLE__] = [
+__TABLE_RCOS__
+]
+const TABLE_RSIN: [f32; __NTABLE__] = [
+__TABLE_RSIN__
+]
+const TABLE_DELAY: [f32; __NTABLE__] = [
+__TABLE_DELAY__
+]
+const TABLE_RISE: [f32; __NTABLE__] = [
+__TABLE_RISE__
+]
+
+@inline
+fn clamp01(x: f32) -> f32 {
+    if !(x > 0.0) { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+@inline
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if !(x > lo) { lo } else if x > hi { hi } else { x }
+}
+
+@inline
+fn fast_floor(x: f32) -> f32 {
+    if x >= -8388608.0 && x < 8388608.0 {
+        let ti = x.to_i32().to_f32()
+        if x < ti { ti - 1.0 } else { ti }
+    } else {
+        std.f32.floor(x)
+    }
+}
+
+@inline
+fn fast_exp2(x: f32) -> f32 {
+    let xc = clamp_f32(x, -60.0, 60.0)
+    let fl = fast_floor(xc + 0.5)
+    let f = xc - fl
+    let exp_bits = ((fl.to_i32() + 127i32).to_u32()) << 23u32
+    let pow2_int = std.f32.from_bits(exp_bits)
+    let poly = 1.0 + f * (0.69314718 + f * (0.24022651 + f * (0.05550411 + f * (0.00961813 + f * 0.00133336))))
+    pow2_int * poly
+}
+
+@inline
+fn fast_exp(x: f32) -> f32 {
+    fast_exp2(x * 1.44269504)
+}
+
+@inline
+fn wrap01(u: f32) -> f32 {
+    if u >= -1.0 && u < 2.0 {
+        let f0 = u + 0.0
+        let f1 = if f0 >= 1.0 { f0 - 1.0 } else { f0 }
+        let f2 = if f1 < 0.0 { f1 + 1.0 } else { f1 }
+        return if f2 >= 1.0 { 0.0 } else { f2 }
+    }
+    if !std.f32.is_finite(u) { return 0.0 }
+    let f = u - fast_floor(u)
+    if f < 0.0 { f + 1.0 } else if f >= 1.0 { 0.0 } else { f }
+}
+
+@inline
+fn fast_sin01(phase01: f32) -> f32 {
+    let t = wrap01(phase01)
+    let v = if t >= 0.25 { t - 0.25 } else { t + 0.75 }
+    let d = std.f32.abs(v - 0.5)
+    let y = 4.0 * d - 1.0
+    let y2 = y * y
+    let p = (((0.0001515 * y2 - 0.0046738) * y2 + 0.0796897) * y2 - 0.6459637) * y2 + 1.5707963
+    y * p
+}
+
+@inline
+fn tanh7(x: f32) -> f32 {
+    let xc = clamp_f32(x, -4.97, 4.97)
+    let x2 = xc * xc
+    let num = xc * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+    let den = 135135.0 + x2 * (62370.0 + x2 * (3150.0 + x2 * 28.0))
+    num / den
+}
+
+@inline
+fn map_log(p: f32, lo: f32, hi: f32) -> f32 {
+    lo * fast_exp2(clamp01(p) * std.f32.log2(hi / lo))
+}
+
+@inline
+fn map_lin(p: f32, lo: f32, hi: f32) -> f32 {
+    lo + clamp01(p) * (hi - lo)
+}
+
+@inline
+fn log2_f32(x: f32) -> f32 {
+    if x > 1.0e-20 { std.f32.log2(x) } else { -64.0 }
+}
+
+@inline
+fn next_noise(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9E3779B97F4A7C15u64)
+    let z = (state ^ (state >> 30)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let z2 = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EBu64)
+    z2 ^ (z2 >> 31)
+}
+
+pub fn midi_hz(key: i32) -> f32 {
+    440.0 * fast_exp2((key - 69i32).to_f32() * 0.083333336)
+}
+
+@derive(Copy)
+struct Patch {
+    dt: f32
+    volume: f32
+    width: f32
+    tune_ratio: f32
+    bright_slope: f32
+    stretch: f32
+    hammer_gain: f32
+    hammer_tone_slope: f32
+    decay_scale: f32
+    attack_s: f32
+    attack_inc: f32
+    release_k: f32
+    strike_level: f32
+    mallet_scale: f32
+    strike_k: f32
+    strike_k2: f32
+    partner_weight: f32
+    drive_on: bool
+    drive_gain: f32
+    drive_comp: f32
+    filter_on: bool
+    svf_a1: f32
+    svf_a2: f32
+    svf_a3: f32
+    swing_inc: f32
+    swing_depth: f32
+    hi_mod: f32
+    dop_amt: f32
+    pan_width: f32
+    pm_amt: f32
+    room_mix: f32
+    room_fb: f32
+    room_dl: f32
+    room_dr: f32
+    room_mod: f32
+    room_damp: f32
+    motor_hz: f32
+    motor_scale: f32
+}
+
+fn Patch.from_norm(p: [f32], sr: f32) -> Patch {
+    let dt = 1.0 / sr
+    let attack_s = map_log(p[P_ATTACK], 0.0003, 0.05)
+    let release_s = map_log(p[P_RELEASE], 0.05, 6.0)
+    let cutoff_hz = map_log(p[P_TONE], 150.0, 18000.0)
+    let fc = clamp_f32(cutoff_hz, 30.0, sr * 0.45)
+    let om = PI_F32 * fc / sr
+    let om2 = om * om
+    let g = om * (15.0 - om2) / (15.0 - 6.0 * om2)
+    let k = 1.0
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+    let shimmer = clamp01(p[P_SHIMMER])
+    let stretch = 0.85 + 0.30 * clamp01(p[P_STRETCH])
+    let hammer_gain = 0.5 + clamp01(p[P_HAMMER])
+    let hammer_tone_slope = (clamp01(p[P_HAMMER_TONE]) - 0.5) * 2.0 * (6.0 / 6.0206)
+    let width = map_lin(p[P_WIDTH], 0.0, 2.0)
+    Patch {
+        dt
+        volume: map_lin(p[P_VOLUME], 0.0, 1.5)
+        width
+        tune_ratio: fast_exp2((clamp01(p[P_TUNE]) - 0.5) * 2.0 * 100.0 / 1200.0)
+        bright_slope: (clamp01(p[P_BRIGHT]) - 0.5) * 2.0 * (12.0 / 6.0206)
+        stretch
+        hammer_gain
+        hammer_tone_slope
+        decay_scale: map_log(p[P_DECAY], 0.25, 4.0)
+        attack_s
+        attack_inc: if attack_s <= dt { 1.0 } else { dt / attack_s }
+        release_k: fast_exp(-dt / release_s)
+        strike_level: clamp01(p[P_HAMMER]) * 2.0
+        mallet_scale: 0.4 + 1.2 * clamp01(p[P_HAMMER_TONE])
+        strike_k: fast_exp(-dt / 0.0015)
+        strike_k2: fast_exp(-dt / 0.0250)
+        partner_weight: 0.25 + 1.50 * shimmer
+        drive_on: false
+        drive_gain: 1.0
+        drive_comp: 1.0
+        filter_on: clamp01(p[P_TONE]) < 0.999
+        svf_a1: a1
+        svf_a2: a2
+        svf_a3: a3
+        swing_inc: 0.0
+        swing_depth: 0.0
+        hi_mod: 0.0
+        dop_amt: 0.0
+        pan_width: clamp01(width)
+        pm_amt: 0.0
+        room_mix: clamp01(p[P_ROOM]) * 0.70
+        room_fb: 0.36 + 0.16 * clamp01(p[P_ROOM])
+        room_dl: clamp_f32(sr * 0.023, 60.0, 3900.0)
+        room_dr: clamp_f32(sr * 0.031, 80.0, 3950.0)
+        room_mod: 0.0
+        room_damp: 0.32
+        motor_hz: map_log(p[P_MOTOR_RATE], 1.5, 11.70)
+        motor_scale: clamp01(p[P_MOTOR_DEPTH]) * 2.0
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct GongState {
+    pub sample_rate: f32
+    pub p: [f32; 18]
+    pub active: [u32; __NVOICES__]
+    pub releasing: [u32; __NVOICES__]
+    pub key: [i32; __NVOICES__]
+    pub velocity: [f32; __NVOICES__]
+    pub t: [f32; __NVOICES__]
+    pub env_amp: [f32; __NVOICES__]
+    pub rel_gain: [f32; __NVOICES__]
+    pub strike_env: [f32; __NVOICES__]
+    pub strike_env2: [f32; __NVOICES__]
+    pub noise: [u64; __NVOICES__]
+    pub click_ic1: [f32; __NVOICES__]
+    pub click_ic2: [f32; __NVOICES__]
+    pub click_a1: [f32; __NVOICES__]
+    pub click_a2: [f32; __NVOICES__]
+    pub click_a3: [f32; __NVOICES__]
+    pub click_gain: [f32; __NVOICES__]
+    pub click_slow: [f32; __NVOICES__]
+    pub delay_end: [f32; __NVOICES__]
+    pub glide_a: [f32; __NVOICES__]
+    pub glide_tau: [f32; __NVOICES__]
+    pub swing_ph: [f32; __NVOICES__]
+    pub motor_ph: [f32; __NVOICES__]
+    pub dop_ctr: [u32; __NVOICES__]
+    pub table: [u32; __NVOICES__]
+    pub n_modes: [u32; __NVOICES__]
+    pub re: [f32; __TOTALMODES__]
+    pub im: [f32; __TOTALMODES__]
+    pub cw: [f32; __TOTALMODES__]
+    pub sw: [f32; __TOTALMODES__]
+    pub w: [f32; __TOTALMODES__]
+    pub decay: [f32; __TOTALMODES__]
+    pub gl: [f32; __TOTALMODES__]
+    pub gr: [f32; __TOTALMODES__]
+    pub gr_re: [f32; __TOTALMODES__]
+    pub room_l: [f32; 4096]
+    pub room_r: [f32; 4096]
+    pub room_pos: u32
+    pub room_lp_l: f32
+    pub room_lp_r: f32
+    pub room_ph: f32
+    pub flt_ic1: [f32; 2]
+    pub flt_ic2: [f32; 2]
+}
+
+pub fn new_state(sr: f32) -> GongState {
+    let rate = if std.f32.is_finite(sr) && sr > 1000.0 && sr < 768000.0 { sr } else { 48000.0 }
+    GongState {
+        sample_rate: rate
+        p: [0.5; 18]
+        active: [0u32; __NVOICES__]
+        releasing: [0u32; __NVOICES__]
+        key: [0i32; __NVOICES__]
+        velocity: [0.0; __NVOICES__]
+        t: [0.0; __NVOICES__]
+        env_amp: [0.0; __NVOICES__]
+        rel_gain: [1.0; __NVOICES__]
+        strike_env: [1.0; __NVOICES__]
+        strike_env2: [1.0; __NVOICES__]
+        noise: [0u64; __NVOICES__]
+        click_ic1: [0.0; __NVOICES__]
+        click_ic2: [0.0; __NVOICES__]
+        click_a1: [0.0; __NVOICES__]
+        click_a2: [0.0; __NVOICES__]
+        click_a3: [0.0; __NVOICES__]
+        click_gain: [0.0; __NVOICES__]
+        click_slow: [0.5; __NVOICES__]
+        delay_end: [0.0; __NVOICES__]
+        glide_a: [0.0; __NVOICES__]
+        glide_tau: [0.01; __NVOICES__]
+        swing_ph: [0.0; __NVOICES__]
+        motor_ph: [0.0; __NVOICES__]
+        dop_ctr: [0u32; __NVOICES__]
+        table: [0u32; __NVOICES__]
+        n_modes: [0u32; __NVOICES__]
+        re: [0.0; __TOTALMODES__]
+        im: [0.0; __TOTALMODES__]
+        cw: [1.0; __TOTALMODES__]
+        sw: [0.0; __TOTALMODES__]
+        w: [0.0; __TOTALMODES__]
+        decay: [0.0; __TOTALMODES__]
+        gl: [0.0; __TOTALMODES__]
+        gr: [0.0; __TOTALMODES__]
+        gr_re: [0.0; __TOTALMODES__]
+        room_l: [0.0; 4096]
+        room_r: [0.0; 4096]
+        room_pos: 0u32
+        room_lp_l: 0.0
+        room_lp_r: 0.0
+        room_ph: 0.0
+        flt_ic1: [0.0; 2]
+        flt_ic2: [0.0; 2]
+    }
+}
+
+fn find_voice(mut st: GongState, key: i32) -> u64 {
+    for v in 0..N_VOICES {
+        if st.active[v] != 0u32 && st.key[v] == key && st.releasing[v] == 0u32 { return v }
+    }
+    for v in 0..N_VOICES {
+        if st.active[v] == 0u32 { return v }
+    }
+    let chosen: u64 = 0u64
+    let min_lvl: f32 = 1.0e9
+    for v in 0..N_VOICES {
+        let lvl = st.env_amp[v] * st.rel_gain[v]
+        if lvl < min_lvl {
+            min_lvl = lvl
+            chosen = v
+        }
+    }
+    chosen
+}
+
+pub fn note_on(mut st: GongState, key: i32, velocity: f32) {
+    let patch = Patch.from_norm(st.p, st.sample_rate)
+    let v = find_voice(mut st, key)
+    let sr = st.sample_rate
+    let vel = clamp01(velocity)
+    let vel_gain = 0.15 + 0.85 * fast_exp2(log2_f32(vel) * 1.25)
+    let vel_hi = 0.30 + 0.70 * fast_exp2(log2_f32(vel) * 1.6)
+    st.active[v] = 1u32
+    st.releasing[v] = 0u32
+    st.key[v] = key
+    st.velocity[v] = vel_gain
+    st.t[v] = 0.0
+    st.env_amp[v] = 0.0
+    st.rel_gain[v] = 1.0
+    st.strike_env[v] = 1.0
+    st.strike_env2[v] = 1.0
+    st.click_ic1[v] = 0.0
+    st.click_ic2[v] = 0.0
+    st.swing_ph[v] = 0.0
+    st.dop_ctr[v] = 15u32
+    st.noise[v] = 0x9E3779B97F4A7C15u64 ^ (key.to_u64().wrapping_mul(0x9E3779B97F4A7C15u64))
+    let f0 = midi_hz(key) * patch.tune_ratio
+    // Pick the nearest fitted anchor table (C2, C3, C4, C5, B5, C6, C7).
+    let anchor: u64 = 0u64
+    let best_d: i32 = 100000i32
+    for ai in 0..ANCHORS {
+        let d = if key >= ANCHOR_KEYS[ai] { key - ANCHOR_KEYS[ai] } else { ANCHOR_KEYS[ai] - key }
+        if d < best_d {
+            best_d = d
+            anchor = ai
+        }
+    }
+    st.table[v] = anchor.to_u32()
+    let nm = ANCHOR_COUNTS[anchor]
+    st.n_modes[v] = nm.to_u32()
+    // Per-anchor strike click: band-limited noise shaped from the recordings' attack residual.
+    st.click_gain[v] = ANCHOR_NOISE_GAIN[anchor]
+    st.click_slow[v] = ANCHOR_NOISE_SLOW[anchor]
+    let click_fc = clamp_f32(ANCHOR_NOISE_FC[anchor] * patch.mallet_scale, 400.0, sr * 0.40)
+    let click_q = ANCHOR_NOISE_Q[anchor]
+    let click_om = PI_F32 * click_fc / sr
+    let click_om2 = click_om * click_om
+    let click_g = click_om * (15.0 - click_om2) / (15.0 - 6.0 * click_om2)
+    let click_k = 1.0 / click_q
+    let click_a1 = 1.0 / (1.0 + click_g * (click_g + click_k))
+    let click_a2 = click_g * click_a1
+    st.click_a1[v] = click_a1
+    st.click_a2[v] = click_a2
+    st.click_a3[v] = click_g * click_a2
+    let glide_cents = ANCHOR_GLIDE_CENTS[anchor]
+    let glide_tau = ANCHOR_GLIDE_TAU[anchor]
+    st.glide_a[v] = if glide_cents != 0.0 { fast_exp2(glide_cents / 1200.0) - 1.0 } else { 0.0 }
+    st.glide_tau[v] = if glide_tau > 0.0002 { glide_tau } else { 0.01 }
+    st.motor_ph[v] = ANCHOR_MOTOR_PHASE[anchor]
+    let tbase = anchor * N_MODES
+    let base = v * N_MODES
+    let max_end: f32 = 0.0
+    for k in 0..nm {
+        let ti = tbase + k
+        let ratio = TABLE_RATIO[ti]
+        let ampk = TABLE_AMP[ti]
+        let oct = log2_f32(ratio) * patch.stretch
+        let delay = TABLE_DELAY[ti]
+        let de = delay + TABLE_RISE[ti]
+        if de > max_end { max_end = de }
+        let f = f0 * fast_exp2(oct)
+        let idx = base + k
+        if ampk <= 0.0 || f <= 12.0 || f >= sr * 0.45 {
+            st.re[idx] = 0.0
+            st.im[idx] = 0.0
+            st.cw[idx] = 1.0
+            st.sw[idx] = 0.0
+            st.w[idx] = 0.0
+            st.decay[idx] = 1.0
+            st.gl[idx] = 0.0
+            st.gr[idx] = 0.0
+            st.gr_re[idx] = 0.0
+        } else {
+            let ph = f / sr
+            let c = fast_sin01(ph + 0.25)
+            let s = fast_sin01(ph)
+            let tau0 = TABLE_TAU[ti] * patch.decay_scale
+            let tau = if tau0 < 0.00015 { 0.00015 } else { tau0 }
+            let d = fast_exp(-patch.dt / tau)
+            let gain0 = ampk * fast_exp2(oct * patch.bright_slope)
+            let gain_pl = if tau0 < 0.06 { gain0 * patch.hammer_gain * fast_exp2(oct * patch.hammer_tone_slope) } else { gain0 }
+            let gain1 = if TABLE_PARTNER[ti] > 0.5 { gain_pl * patch.partner_weight } else { gain_pl }
+            let gain2 = if oct > 0.08 { gain1 * vel_hi } else { gain1 }
+            let g = gain2 * MODAL_GAIN
+            let phase01 = TABLE_PHASE01[ti]
+            let cp = fast_sin01(phase01 + 0.25)
+            let sp = fast_sin01(phase01)
+            st.re[idx] = g * cp
+            st.im[idx] = g * sp
+            st.cw[idx] = c
+            st.sw[idx] = s
+            st.w[idx] = ph
+            st.decay[idx] = d
+            let pan = clamp_f32(TABLE_PAN[ti] * patch.width, -1.0, 1.0)
+            let ang = (pan + 1.0) * 0.78539816
+            let ang01 = ang * INV_TAU_F32
+            let glv = fast_sin01(ang01 + 0.25) * 1.41421356
+            let grv = fast_sin01(ang01) * 1.41421356
+            st.gl[idx] = glv
+            st.gr[idx] = grv * TABLE_RCOS[ti]
+            st.gr_re[idx] = grv * TABLE_RSIN[ti]
+        }
+    }
+    st.delay_end[v] = max_end + 0.001
+}
+
+pub fn note_off(mut st: GongState, key: i32) {
+    for v in 0..N_VOICES {
+        if st.active[v] != 0u32 && st.key[v] == key && st.releasing[v] == 0u32 {
+            st.releasing[v] = 1u32
+        }
+    }
+}
+
+pub fn reset_state(mut st: GongState) {
+    for v in 0..N_VOICES {
+        st.active[v] = 0u32
+        st.releasing[v] = 0u32
+        st.env_amp[v] = 0.0
+        st.rel_gain[v] = 1.0
+        st.swing_ph[v] = 0.0
+    }
+    st.room_pos = 0u32
+    st.room_lp_l = 0.0
+    st.room_lp_r = 0.0
+    st.room_ph = 0.0
+    st.flt_ic1[0] = 0.0
+    st.flt_ic1[1] = 0.0
+    st.flt_ic2[0] = 0.0
+    st.flt_ic2[1] = 0.0
+}
+
+@inline
+pub fn step(mut st: GongState, patch: Patch) -> (f32, f32) {
+    let ml_tot: f32 = 0.0
+    let mr_tot: f32 = 0.0
+    let dt = patch.dt
+    for v in 0..N_VOICES {
+        if st.active[v] == 0u32 { continue }
+        st.t[v] += dt
+        if st.t[v] < patch.attack_s {
+            st.env_amp[v] += patch.attack_inc
+            if st.env_amp[v] > 1.0 { st.env_amp[v] = 1.0 }
+        } else {
+            st.env_amp[v] = 1.0
+        }
+        st.strike_env[v] *= patch.strike_k
+        st.strike_env2[v] *= patch.strike_k2
+        if st.releasing[v] != 0u32 {
+            st.rel_gain[v] *= patch.release_k
+            if st.rel_gain[v] < 1.0e-4 {
+                st.active[v] = 0u32
+                continue
+            }
+        }
+        // circular swing LFO: projection, tone sweep, stereo swirl, Doppler
+        let swph = wrap01(st.swing_ph[v] + patch.swing_inc)
+        st.swing_ph[v] = swph
+        let sw_s = fast_sin01(swph)
+        let sw_c = fast_sin01(swph + 0.25)
+        let proj = 0.5 + 0.5 * sw_c
+        let dir_gain = 1.0 - patch.swing_depth * (1.0 - proj)
+        let mph = wrap01(st.motor_ph[v] + patch.motor_hz * dt)
+        st.motor_ph[v] = mph
+        let motor_amp = 1.0 + ANCHOR_MOTOR_DEPTH[st.table[v].to_u64()] * patch.motor_scale * fast_sin01(mph + 0.25)
+        let hi_away = (1.0 - proj) * patch.hi_mod
+        let dop = 1.0 + patch.dop_amt * sw_s
+        let glide_now = if st.glide_a[v] != 0.0 { 1.0 + st.glide_a[v] * fast_exp(-st.t[v] / st.glide_tau[v]) } else { 1.0 }
+        let base = v * N_MODES
+        let tbase = st.table[v].to_u64() * N_MODES
+        let nm = st.n_modes[v].to_u64()
+        st.dop_ctr[v] += 1u32
+        if st.dop_ctr[v] >= 16u32 {
+            st.dop_ctr[v] = 0u32
+            for k in 0..nm {
+                let idx = base + k
+                let ti = tbase + k
+                let gl_k = if TABLE_RATIO[ti] < 2.0 { glide_now } else { 1.0 }
+                let pm = patch.pm_amt * TABLE_BEAM[ti] * fast_sin01(swph + TABLE_PMOFF[ti] + 0.25) * patch.swing_inc
+                let ph01 = st.w[idx] * dop * gl_k + pm
+                st.cw[idx] = fast_sin01(ph01 + 0.25)
+                st.sw[idx] = fast_sin01(ph01)
+            }
+        }
+        let vl: f32 = 0.0
+        let vr: f32 = 0.0
+        if st.t[v] > st.delay_end[v] {
+            for k in 0..nm {
+                let ti = tbase + k
+                let idx = base + k
+                let re = st.re[idx]
+                let im = st.im[idx]
+                let cw = st.cw[idx]
+                let sw = st.sw[idx]
+                let nr = (re * cw - im * sw) * st.decay[idx]
+                let ni = (re * sw + im * cw) * st.decay[idx]
+                st.re[idx] = nr
+                st.im[idx] = ni
+                let gk = 1.0 - hi_away * TABLE_BEAM[ti]
+                vl += ni * st.gl[idx] * gk
+                vr += (ni * st.gr[idx] + nr * st.gr_re[idx]) * gk
+            }
+        } else {
+            for k in 0..nm {
+                let ti = tbase + k
+                let delay = TABLE_DELAY[ti]
+                let t_now = st.t[v]
+                if t_now <= delay + patch.dt * 0.5 { continue }
+                let rise = TABLE_RISE[ti]
+                let on_gain = if t_now < delay + rise { (t_now - delay) / rise } else { 1.0 }
+                let idx = base + k
+                let re = st.re[idx]
+                let im = st.im[idx]
+                let cw = st.cw[idx]
+                let sw = st.sw[idx]
+                let nr = (re * cw - im * sw) * st.decay[idx]
+                let ni = (re * sw + im * cw) * st.decay[idx]
+                st.re[idx] = nr
+                st.im[idx] = ni
+                let gk = (1.0 - hi_away * TABLE_BEAM[ti]) * on_gain
+                vl += ni * st.gl[idx] * gk
+                vr += (ni * st.gr[idx] + nr * st.gr_re[idx]) * gk
+            }
+        }
+        let ns = st.noise[v]
+        let w = next_noise(mut ns)
+        st.noise[v] = w
+        let nf = ((w >> 40u32).to_f32() * (1.0 / 8388608.0)) - 1.0
+        // Short band-limited mallet contact click (per-anchor SVF bandpass noise burst).
+        let cv3 = nf - st.click_ic2[v]
+        let cv1 = st.click_a1[v] * st.click_ic1[v] + st.click_a2[v] * cv3
+        let cv2 = st.click_ic2[v] + st.click_a2[v] * st.click_ic1[v] + st.click_a3[v] * cv3
+        st.click_ic1[v] = 2.0 * cv1 - st.click_ic1[v]
+        st.click_ic2[v] = 2.0 * cv2 - st.click_ic2[v]
+        let noise_env = patch.strike_level * (st.strike_env[v] + st.click_slow[v] * st.strike_env2[v])
+        let noise_part = cv1 * noise_env * st.click_gain[v] * MODAL_GAIN
+        let pan_sw = patch.swing_depth * 0.32 * sw_s * patch.pan_width
+        let lg = 1.0 + pan_sw
+        let rg = 1.0 - pan_sw
+        let g = st.env_amp[v] * st.rel_gain[v] * st.velocity[v] * dir_gain * motor_amp
+        ml_tot += (vl + noise_part) * g * lg
+        mr_tot += (vr + noise_part) * g * rg
+    }
+    let xl = ml_tot
+    let xr = mr_tot
+    let v3l = xl - st.flt_ic2[0]
+    let v1l = patch.svf_a1 * st.flt_ic1[0] + patch.svf_a2 * v3l
+    let v2l = st.flt_ic2[0] + patch.svf_a2 * st.flt_ic1[0] + patch.svf_a3 * v3l
+    st.flt_ic1[0] = 2.0 * v1l - st.flt_ic1[0]
+    st.flt_ic2[0] = 2.0 * v2l - st.flt_ic2[0]
+    let yl = if patch.filter_on { v2l } else { xl }
+    let v3r = xr - st.flt_ic2[1]
+    let v1r = patch.svf_a1 * st.flt_ic1[1] + patch.svf_a2 * v3r
+    let v2r = st.flt_ic2[1] + patch.svf_a2 * st.flt_ic1[1] + patch.svf_a3 * v3r
+    st.flt_ic1[1] = 2.0 * v1r - st.flt_ic1[1]
+    st.flt_ic2[1] = 2.0 * v2r - st.flt_ic2[1]
+    let yr = if patch.filter_on { v2r } else { xr }
+    // stereo modulated room reflections (cross-feedback delays that shift with the swing)
+    let rph = wrap01(st.room_ph + patch.swing_inc)
+    st.room_ph = rph
+    let rmod = fast_sin01(rph)
+    let dlen_l = clamp_f32(patch.room_dl + patch.room_mod * rmod, 40.0, 4000.0)
+    let dlen_r = clamp_f32(patch.room_dr - patch.room_mod * rmod, 40.0, 4000.0)
+    let dpos = st.room_pos & 4095u32
+    let fpl = dpos.to_f32() - dlen_l
+    let flp = if fpl < 0.0 { fpl + 4096.0 } else { fpl }
+    let fpr = dpos.to_f32() - dlen_r
+    let frp = if fpr < 0.0 { fpr + 4096.0 } else { fpr }
+    let il0 = flp.to_u32().to_u64() & 4095u64
+    let il1 = (il0 + 1u64) & 4095u64
+    let ir0 = frp.to_u32().to_u64() & 4095u64
+    let ir1 = (ir0 + 1u64) & 4095u64
+    let fractl = flp - flp.to_i32().to_f32()
+    let fractr = frp - frp.to_i32().to_f32()
+    let dl_s = st.room_l[il0] * (1.0 - fractl) + st.room_l[il1] * fractl
+    let dr_s = st.room_r[ir0] * (1.0 - fractr) + st.room_r[ir1] * fractr
+    st.room_lp_l += patch.room_damp * (dl_s - st.room_lp_l)
+    st.room_lp_r += patch.room_damp * (dr_s - st.room_lp_r)
+    let wl = st.room_lp_l
+    let wr = st.room_lp_r
+    st.room_l[dpos.to_u64()] = yl + patch.room_fb * wr
+    st.room_r[dpos.to_u64()] = yr + patch.room_fb * wl
+    st.room_pos = (dpos + 1u32) & 4095u32
+    let ylr = yl + patch.room_mix * wl
+    let yrr = yr + patch.room_mix * wr
+    let out_l = if patch.drive_on {
+        tanh7(ylr * patch.drive_gain) * patch.drive_comp * patch.volume
+    } else {
+        ylr * patch.volume
+    }
+    let out_r = if patch.drive_on {
+        tanh7(yrr * patch.drive_gain) * patch.drive_comp * patch.volume
+    } else {
+        yrr * patch.volume
+    }
+    (out_l, out_r)
+}
+
+@export("mg_init")
+pub fn mg_init(state: std.ffi.MutPtr<GongState>, sample_rate: f64) {
+    provide { std.Unsafe } {
+        let sr = sample_rate.to_f32()
+        let s = new_state(sr)
+        state.write(move s)
+    }
+}
+
+@export("mg_set_params")
+pub fn mg_set_params(state: std.ffi.MutPtr<GongState>, params: std.ffi.Ptr<f64>) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        for k in 0..N_PARAMS {
+            let v = params.read_at(k).to_f32()
+            s.p[k] = clamp01(v)
+        }
+        state.write(move s)
+    }
+}
+
+@export("mg_note_on")
+pub fn mg_note_on(state: std.ffi.MutPtr<GongState>, key: i32, velocity: f64) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        note_on(mut s, key, velocity.to_f32())
+        state.write(move s)
+    }
+}
+
+@export("mg_note_off")
+pub fn mg_note_off(state: std.ffi.MutPtr<GongState>, key: i32) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        note_off(mut s, key)
+        state.write(move s)
+    }
+}
+
+@export("mg_reset")
+pub fn mg_reset(state: std.ffi.MutPtr<GongState>) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        reset_state(mut s)
+        state.write(move s)
+    }
+}
+
+@export("mg_process")
+pub fn mg_process(state: std.ffi.MutPtr<GongState>, out_l: std.ffi.MutPtr<f32>, out_r: std.ffi.MutPtr<f32>, frames: u32) {
+    provide { std.Unsafe } {
+        let s = state.read()
+        let n = frames.to_u64()
+        let patch = Patch.from_norm(s.p, s.sample_rate)
+        let same_out = out_l.raw() == out_r.raw()
+        for i in 0..n {
+            let (a, b) = step(mut s, patch)
+            out_l.write_at(i, a)
+            if !same_out { out_r.write_at(i, b) }
+        }
+        state.write(move s)
+    }
+}
