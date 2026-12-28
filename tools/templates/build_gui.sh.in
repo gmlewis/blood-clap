@@ -7,7 +7,7 @@ UNAME=$(uname -s)
 CLAP_INC='__CLAP_INC__'
 if [ "$UNAME" = "Darwin" ]; then
   cc -O2 -std=c11 -Wall -Wextra -c shim.c -I"$CLAP_INC" -o shim.o
-  cc -O2 -fobjc-arc -Wall -Wextra -c gui.m -I. -o gui.o
+  cc -O2 -fobjc-arc -Wall -Wextra -DMGView=__PKG___MGView -DMGController=__PKG___MGController -c gui.m -I. -o gui.o
   mkdir -p 'dist/__NAME__.clap/Contents/MacOS'
   cc -dynamiclib -Wl,-force_load,libmgplugin.a shim.o gui.o -framework Cocoa -framework QuartzCore -framework CoreGraphics -o 'dist/__NAME__.clap/Contents/MacOS/__NAME__'
   cp Info.plist 'dist/__NAME__.clap/Contents/Info.plist'

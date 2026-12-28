@@ -220,6 +220,8 @@ bool mg_gui_show(mg_gui *g) {
       char nbuf[16];
       snprintf(nbuf, sizeof(nbuf), "%u", g->n_params);
       setenv("MODAL_GUI_NPARAMS", nbuf, 1);
+      if (g->cb.title && g->cb.title[0]) setenv("MODAL_GUI_TITLE", g->cb.title, 1);
+      else unsetenv("MODAL_GUI_TITLE");
       setenv("MODAL_GUI_DIR", g->dir, 1);
       if (access(g->hero_path, R_OK) == 0) setenv("MODAL_GUI_HERO", g->hero_path, 1);
       else unsetenv("MODAL_GUI_HERO");
