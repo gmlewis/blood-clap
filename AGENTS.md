@@ -930,6 +930,9 @@ numpy/Pillow and are optional (outputs checked in).
 
 ## Repository layout
 
+All repository scripts are Blood (including `note_monotonic` and the modal generators);
+the only Python scripts are the optional artwork renderers (`tools/make_*.py`).
+
 ```
 src/                     SoundMatch app (Blood)
   synth.blood            instrument model (shared with generated plugins)
