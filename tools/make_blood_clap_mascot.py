@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the blood-clap mascot: the three modal-plugin hero artworks orbiting a glossy
+"""Render the blood-clap mascot: all ten CLAP plugin hero artworks orbiting a glossy
 central drop of red blood. Writes assets/blood-clap-mascot.png (2048x2048).
 
 Requires numpy + Pillow; the hero JPEGs and Avenir Next (macOS) are optional for captions
@@ -14,17 +14,31 @@ REPO = os.path.dirname(HERE)
 ASSETS = os.path.join(REPO, "assets")
 
 W = H = 2048
-CX, CY = 1024.0, 1000.0
-ORBIT_R = 642.0
-DROP_S = 232.0
+CX, CY = 1024.0, 1010.0
+ORBIT_R = 742.0
+DROP_S = 200.0
 DROP_T = 2.0
 DROP_B = 0.95
 DROP_YC = (DROP_B - DROP_T) * 0.5
 
+
+def _orbit_pt(deg):
+    a = math.radians(deg)
+    return (CX + ORBIT_R * math.cos(a), CY + ORBIT_R * math.sin(a))
+
+
+# All ten CLAP plugin hero artworks, clockwise from the top.
 MED = [
-    ("modal_gong_hero.jpg", "MODAL GONG", (540.0, 575.0), 275.0, (660.0, 660.0), (255, 190, 108)),
-    ("chimes_hero.jpg", "ORCHESTRAL CHIMES", (1508.0, 575.0), 275.0, (635.0, 680.0), (255, 211, 134)),
-    ("handbell_hero.jpg", "HANDBELL CHOIR", (1024.0, 1640.0), 275.0, (630.0, 680.0), (255, 199, 114)),
+    ("modal_gong_hero.jpg", "MODAL GONG", _orbit_pt(-90), 145.0, (660.0, 660.0), (255, 190, 108)),
+    ("chimes_hero.jpg", "ORCHESTRAL CHIMES", _orbit_pt(-54), 145.0, (635.0, 680.0), (255, 211, 134)),
+    ("handbell_hero.jpg", "HANDBELL CHOIR", _orbit_pt(-18), 145.0, (630.0, 680.0), (255, 199, 114)),
+    ("musicbox_hero.jpg", "MUSIC BOX", _orbit_pt(18), 145.0, (650.0, 680.0), (240, 170, 105)),
+    ("celesta_hero.jpg", "CELESTA", _orbit_pt(54), 145.0, (650.0, 700.0), (235, 200, 150)),
+    ("churchorgan_hero.jpg", "CHURCH ORGAN", _orbit_pt(90), 145.0, (630.0, 680.0), (215, 175, 110)),
+    ("pipeorgan_hero.jpg", "PIPE ORGAN", _orbit_pt(126), 145.0, (620.0, 680.0), (210, 195, 220)),
+    ("marimba_hero.jpg", "MARIMBA", _orbit_pt(162), 145.0, (610.0, 700.0), (240, 170, 105)),
+    ("vibraphone_hero.jpg", "VIBRAPHONE", _orbit_pt(198), 145.0, (590.0, 720.0), (175, 205, 240)),
+    ("dulcimer_hero.jpg", "DULCIMER", _orbit_pt(234), 145.0, (565.0, 740.0), (240, 190, 120)),
 ]
 
 
@@ -58,14 +72,11 @@ def make_background():
     glow2 = np.exp(-((x / 0.20) ** 2 + ((y + 0.02) / 0.23) ** 2))
     bg += glow[..., None] * np.array([0.36, 0.020, 0.022], dtype=np.float32) * 0.50
     bg += glow2[..., None] * np.array([0.58, 0.035, 0.024], dtype=np.float32) * 0.34
-    # warm aura around the three medallions
-    for (mx, my), rad, col in [
-        ((540.0, 575.0), 520.0, (0.22, 0.13, 0.055)),
-        ((1508.0, 575.0), 520.0, (0.22, 0.15, 0.065)),
-        ((1024.0, 1640.0), 500.0, (0.21, 0.11, 0.040)),
-    ]:
-        d2 = ((xx - mx) ** 2 + (yy - my) ** 2) / (rad * rad)
-        bg += np.exp(-d2)[..., None] * np.array(col, dtype=np.float32) * 0.48
+    # soft colored aura around each plugin medallion
+    for _src, _label, (mx, my), _rad, _crop, accent in MED:
+        d2 = ((xx - mx) ** 2 + (yy - my) ** 2) / (470.0 * 470.0)
+        col = np.array(accent, dtype=np.float32) / 255.0 * 0.30
+        bg += np.exp(-d2)[..., None] * col * 0.22
     # soft orbital halo
     orbd = np.abs(np.sqrt((xx - CX) ** 2 + (yy - CY) ** 2) - ORBIT_R)
     ring = np.exp(-(orbd / 40.0) ** 2) * 0.065
@@ -319,8 +330,10 @@ def make_vector_overlay():
                          outline=col, width=max(1, int(round(width * SS))))
     ring(ORBIT_R, 4.0, (255, 198, 116, 128), overlay, d)
     ring(ORBIT_R + 1.5, 9.0, (255, 150, 70, 40), glow, g)
-    ring(ORBIT_R - 28.0, 1.6, (255, 214, 152, 58), overlay, d)
-    ring(ORBIT_R + 30.0, 1.6, (255, 214, 152, 46), overlay, d)
+    ring(ORBIT_R - 24.0, 1.6, (255, 214, 152, 58), overlay, d)
+    ring(ORBIT_R + 26.0, 1.6, (255, 214, 152, 46), overlay, d)
+    ring(340.0, 1.8, (255, 206, 132, 44), overlay, d)
+    ring(315.0, 1.2, (255, 214, 152, 30), overlay, d)
     # small degree ticks on the ring
     for deg in range(0, 360, 10):
         a = math.radians(deg)
@@ -330,21 +343,21 @@ def make_vector_overlay():
         d.line([(ccx + math.cos(a) * r0 * SS, ccy + math.sin(a) * r0 * SS),
                 (ccx + math.cos(a) * r1 * SS, ccy + math.sin(a) * r1 * SS)], fill=col, width=SS * (2 if deg % 30 == 0 else 1))
     # captions under each medallion
-    font = load_font(29 * SS, face=2)
+    font = load_font(21 * SS, face=2)
     for _name, label, (mx, my), rad, _c, _col in MED:
         # small gold rule + tracked uppercase caption
         caption = label
-        tracking = 5.0 * SS
+        tracking = 2.4 * SS
         tw = tracked_text_width(d, caption, font, tracking)
-        ty = (my + rad + 20.0) * SS
+        ty = (my + rad + 18.0) * SS
         tx = mx * SS - tw * 0.5
         # shadow
         draw_tracked(g, tx + 2 * SS, ty + 3 * SS, caption, font, (0, 0, 0, 220), tracking)
         draw_tracked(d, tx, ty, caption, font, (255, 231, 190, 245), tracking)
         # fine rules left/right of caption
-        rule_y = ty + 19 * SS
-        gap = 18 * SS
-        line_w = 96 * SS
+        rule_y = ty + 16 * SS
+        gap = 12 * SS
+        line_w = 50 * SS
         for sgn in (-1.0, 1.0):
             x0 = tx - gap - line_w if sgn < 0 else tx + tw + gap
             x1 = x0 + line_w
@@ -381,7 +394,7 @@ def add_sparkles(canvas):
         y = rng.uniform(80, H - 80)
         length = rng.uniform(7, 18) * SS
         if min((x - mx) ** 2 + (y - my) ** 2 for (mx, my), _ in
-               [((m[2][0], m[2][1]), m[3]) for m in MED]) < (285 * SS) ** 2:
+               [((m[2][0], m[2][1]), m[3]) for m in MED]) < (170 * SS) ** 2:
             continue
         col = (255, 232, 185, int(rng.uniform(95, 200)))
         d.line([(x * SS - length, y * SS), (x * SS + length, y * SS)], fill=col, width=SS)

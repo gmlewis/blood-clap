@@ -900,8 +900,8 @@ numpy/Pillow and are optional (outputs checked in).
   `$self_dir/../Resources/src/synth.blood`, `$self_dir/../../../src/synth.blood`,
   `$self_dir/../Resources/vendor/clap/include`, `$self_dir/../../../vendor/clap/include`,
   `~/.local/bin/blood`, `~/.blood/bin/blood`, then `which blood`.
-- `tools/make_blood_clap_mascot.py` renders `assets/blood-clap-mascot.png` (2048×2048): the
-  three hero artworks in gold-rimmed medallions around a glossy blood drop, with orbit ring,
+- `tools/make_blood_clap_mascot.py` renders `assets/blood-clap-mascot.png` (2048×2048): all
+  ten CLAP plugin hero artworks in gold-rimmed medallions around a glossy blood drop, with orbit ring,
   captions, embers. Uses numpy + Pillow and optional Avenir Next font.
 - `tools/make_*_hero.py` render `assets/*_hero.png/.jpg` (2x ray tracers); `assets/
   *_hero.rgba` are 1040×660 raw RGBA versions for the Linux Blood GUI.

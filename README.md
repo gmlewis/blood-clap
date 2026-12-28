@@ -973,7 +973,7 @@ tools/
   modal_gui_linux.c      Linux CLAP GUI backend (spawns helper, X11 embed, IPC)
   modal-linux-gui.blood  builds/stages the Blood pkg/ui Linux helper for generators
   make_gong_hero.py      ray-traced hero image renderer (numpy + Pillow)
-  make_blood_clap_mascot.py  three hero medallions + glossy blood drop mascot renderer
+  make_blood_clap_mascot.py  ten plugin hero medallions + glossy blood drop mascot renderer
   make_icons.py          generates assets/icons/*.icns (Pillow + iconutil)
   package_apps.sh        packages SoundMatch.app, CLAP Harness.app and ScoreToDAW.app bundles
   build_apps.sh          builds all three apps and packages them
@@ -994,7 +994,7 @@ assets/vibraphone_hero.* ray-traced 2x vibraphone + motor/resonators hero embedd
 assets/dulcimer_hero.*   ray-traced 2x hammered dulcimer + hammers hero embedded in Dulcimer GUI
 assets/*_hero.rgba        1040x660 raw RGBA hero images uploaded by the Linux Blood GUI helper
                            (derived from the checked-in hero JPEGs with Pillow)
-assets/blood-clap-mascot.png  2048x2048 mascot: the three hero artworks around a blood drop
+assets/blood-clap-mascot.png  2048x2048 mascot: all ten CLAP plugin hero artworks around a blood drop
                            (rendered by tools/make_blood_clap_mascot.py)
 vendor/clap/             official CLAP 1.2.2 headers (MIT, see vendor/clap/LICENSE)
 pkg/                     vendored Blood UI packages (MIT, see pkg/LICENSE.blood)
@@ -1018,4 +1018,4 @@ Third-party components and provenance:
   fitted anchor tables), `assets/musicbox_fit.json` (Music Box, seven fitted anchor tables),
   and `assets/celesta_fit.json` (Celesta, seven fitted anchor tables). Hero/mascot artwork
   (`assets/*_hero.*`, `assets/blood-clap-mascot.png`) is rendered by scripts in `tools/`
-  (the mascot still depicts the three original modal plugins).
+  (the mascot depicts all ten CLAP plugins).
