@@ -1,5 +1,5 @@
 /// Shared helpers for the Blood modal plugin generators (`tools.modal_gong`,
-/// `tools.modal_chimes`, `tools.modal_handbell`, `tools.modal_musicbox`, `tools.modal_celesta`, `tools.modal_churchorgan`, `tools.modal_pipeorgan`): path/env/process utilities, f32/f64
+/// `tools.modal_chimes`, `tools.modal_handbell`, `tools.modal_musicbox`, `tools.modal_celesta`, `tools.modal_churchorgan`, `tools.modal_pipeorgan`, `tools.modal_marimba`): path/env/process utilities, f32/f64
 /// formatting matching the previous Python output, template substitution, JSON pretty
 /// printing, and hero-image header embedding.
 namespace tools.modal_common

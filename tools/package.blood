@@ -1,4 +1,4 @@
-/// tools: Blood generators for the modal CLAP plugins (Gong, Chimes, Handbell, Music Box, Celesta, Church Organ, Pipe Organ).
+/// tools: Blood generators for the modal CLAP plugins (Gong, Chimes, Handbell, Music Box, Celesta, Church Organ, Pipe Organ, Marimba).
 /// Run with `blood run tools.modal_gong.main -- ...` etc.
 Package {
     name: "tools"

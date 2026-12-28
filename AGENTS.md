@@ -1,7 +1,7 @@
 # AGENTS.md — technical notes
 
 `blood-clap` is a Blood-language repo containing cross-platform CLAP 1.2.2 synthesizer plugins
-(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ, Pipe Organ) plus macOS desktop tools (SoundMatch, CLAP
+(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ, Pipe Organ, Marimba) plus macOS desktop tools (SoundMatch, CLAP
 Harness, ScoreToDAW). Plugin DSP is Blood; CLAP ABI shims are C; plugin GUIs are Cocoa on macOS
 and a Blood `pkg/ui` helper on Linux.
 
@@ -18,13 +18,14 @@ blood build clap_harness.main -o clap_harness
 blood build scoretodaw.main -o scoretodaw_app
 tools/build_apps.sh
 
-tools/build_modal_plugins.sh   # all seven modal plugins -> ~/Documents/SoundMatch
+tools/build_modal_plugins.sh   # all eight modal plugins -> ~/Documents/SoundMatch
 blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_musicbox.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_celesta.main  -- --out ~/Documents/SoundMatch
 blood run tools.modal_churchorgan.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_pipeorgan.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_marimba.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch   # uses assets/modal_gong_fit.json
 blood run tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # add --no-gui for headless builds or --no-build to only generate the project
@@ -172,7 +173,7 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
   `ui.app`, `ui.desktop` with `allow_ffi: true`. Local workspace deps refuse `allow_callbacks`;
   plain `allow_ffi: true` suffices. `tools/package.blood` (`name: "tools"`, `src: "."`) is a
   Blood-only package of standalone generator mains (`tools.modal_gong.main`,
-  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`, `tools.modal_celesta.main`, `tools.modal_churchorgan.main`, `tools.modal_pipeorgan.main`) with the same caps.
+  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`, `tools.modal_celesta.main`, `tools.modal_churchorgan.main`, `tools.modal_pipeorgan.main`, `tools.modal_marimba.main`) with the same caps.
 - Tests needing files/processes use `provide { std.sys.Host } { ... }`. Non-entry mains should
   put needs on a private `fn run() needs { ... }` called inside `provide { std.sys.Host } { run() }`;
   putting needs directly on a non-entry main can force every Host capability.
@@ -261,14 +262,14 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 
 Generators are pure Blood scripts in the `tools` workspace package (`tools/package.blood`):
 `tools/modal-gong.blood`, `tools/modal-chimes.blood`, `tools/modal-handbell.blood`,
-`tools/modal-musicbox.blood`, `tools/modal-celesta.blood`, `tools/modal-churchorgan.blood`, `tools/modal-pipeorgan.blood`, sharing
+`tools/modal-musicbox.blood`, `tools/modal-celesta.blood`, `tools/modal-churchorgan.blood`, `tools/modal-pipeorgan.blood`, `tools/modal-marimba.blood`, sharing
 `tools/modal-common.blood` and `tools/modal-linux-gui.blood`, run via
 `blood run tools.modal_gong.main -- ...` etc. Generated-file templates live in
 `tools/templates/*.in` (`modal_*_plugin.blood.in`, `package.blood.in`, `info.plist.in`,
 `build.sh.in`, `build_gui.sh.in`); shared C shim template `tools/modal_shim.c.in`; Cocoa GUI
-`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`/`celesta_gui.m`/`churchorgan_gui.m`/`pipeorgan_gui.m`; Linux GUI backend
+`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`/`celesta_gui.m`/`churchorgan_gui.m`/`pipeorgan_gui.m`/`marimba_gui.m`; Linux GUI backend
 `tools/modal_gui_linux.c` + helper package `modal_gui_linux/`; staging helper
-`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all seven. Artwork
+`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all eight. Artwork
 renderers (`tools/make_*.py`, `make_icons.py`, `make_blood_clap_mascot.py`) remain Python +
 numpy/Pillow and are optional (outputs checked in).
 
@@ -299,7 +300,7 @@ numpy/Pillow and are optional (outputs checked in).
     -lpthread -o dist/<Name>.clap`.
 - **Linux Blood `pkg/ui` GUI**:
   - `modal_gui_linux/main.blood` is a Blood `pkg/ui` helper executable. It reads
-    `MODAL_GUI_NPARAMS` (14 chimes/15 gong/16 music box/13 celesta/17 church organ or pipe organ/18 handbell) + `MODAL_GUI_TITLE` for same-count disambiguation, `MODAL_GUI_DIR`, optional
+    `MODAL_GUI_NPARAMS` (14 chimes/15 gong/16 music box/13 celesta or marimba/17 church organ or pipe organ/18 handbell) + `MODAL_GUI_TITLE` for same-count disambiguation (`Marimba`, `Pipe Organ`), `MODAL_GUI_DIR`, optional
     `MODAL_GUI_HERO` (1040×660 raw RGBA). A custom Runner loop uploads hero via
     `ui.WindowHost.image(handle,...)` from `Runner.window_handle`, draws a 3-column knob grid
     with custom `paint_knob` canvas and Cocoa-equivalent value formatters, artwork click +
@@ -330,7 +331,7 @@ numpy/Pillow and are optional (outputs checked in).
     `BLOOD_CC` is unset; if build fails or `--no-gui`, generators fall back to headless.
   - Raw hero assets `assets/*_hero.rgba` are 1040×660 RGBA (2.7 MB each), derived from the
     hero JPEGs with Pillow.
-  - Validation: `tests/modal_host.c` adapts to 12+ params (current 13 celesta/14 chimes/15 gong/16 music/17 organ or pipe organ/18 handbell; audio, stereo, hold, note-off
+  - Validation: `tests/modal_host.c` adapts to 12+ params (current 13 celesta or marimba/14 chimes/15 gong/16 music/17 organ or pipe organ/18 handbell; audio, stereo, hold, note-off
     damping, params, state MGP1, preset-load); `tools/validate_modal.sh` compiles it with
     `-lm -ldl` and runs `clap-validator`. `tools/validate_modal_gui.sh` compiles
     `tests/gui_host_linux.c` (`-lX11 -lm -ldl`) and under `xvfb-run` creates a parent X11
@@ -361,7 +362,7 @@ numpy/Pillow and are optional (outputs checked in).
   Info.plist,build.sh,modal_fit.json}`. The shipped gong's original fitted mode table is
   checked in at `assets/modal_gong_fit.json` (64 modes, `sr=48000`, `strike_t=0.56`,
   `root_hz=73.416`, `snr_db=8.14`; JSON fields `freq/oct/tau/a/b/gimL/greL/gimR/greR`). Running
-  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all seven
+  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all eight
   plugins. Short target window (~0.44 s) limits decay accuracy; an isolated hit and
   multi-window nonlinear fit improve fits.
 - **DSP**: 64 modes × 32 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
@@ -589,6 +590,54 @@ numpy/Pillow and are optional (outputs checked in).
   title "CELESTA" / "METAL BAR & FELT HAMMER SYNTHESIZER"; TEST · STRIKE C4 (key60) + clicking
   artwork; golden ripple pulse. Linux helper `modal_gui_linux/main.blood` dispatches
   `MODAL_GUI_NPARAMS==13` to kind `celesta` with matching defaults/formatters/hint.
+
+### Marimba (`tools/modal-marimba.blood`, `tools/marimba_gui.m`)
+
+- **Decaying bar/resonator model**: `assets/marimba_fit.json` holds seven anchors at
+  scientific MIDI keys 36/48/60/72/83/84/96 (C2..C7; recordings `MarimbaC2..C7`), up to 112
+  modes each (counts [112,112,112,90,112,112,112]; `N_MODES=112`, `N_TABLE=784`,
+  `STATE_BYTES=196608`, `MODAL_GAIN=.30`, `AMP_SCALE=4.48`). Reuses the 13-param Celesta
+  template DSP with no DSP changes: delay=0, rise=0.0001, glide_cents=0/glide_tau=0.01,
+  per-mode tau/phase/pan/rphase/partner, per-anchor SVF click.
+- **Analysis**: dry recordings (digital silence before onset, no reverb tail), active decay
+  to −60 dB in 1.8–2.5 s (T60fit 1.41–1.92 s), tuned within ±4c of A440, no low-note pitch
+  glide, mallet attack 8–30 ms. Partials: dominant 1× fundamental with dense split/beating
+  clusters (e.g. C7 ~2088/2101/2115 Hz), strong tuned 4× second bar mode (C2/C3 largest),
+  9.5× third bar mode in C2–C4, weak 3×/5× resonator odd harmonics, negligible 2×. Stereo
+  L/R corr 0.83–0.93 (C2 .888, C3 .888, C4 .934, C5 .852, B5 .923, C6 .906, C7 .827).
+- **Fit method**: Celesta-style ESPRIT band fits (early 0.002–0.22 s + late 0.05–1.0 s) +
+  iterative residual extraction + global complex L/R least squares (`delayed_fit.py`,
+  ridge 1e-6, delays 0). C2–C5 3 iters prune .003; B5/C6/C7 5 iters prune .0015 then final
+  complex LS on first 1.5 s with tau capped at 0.4 s (removed late-tail over-oscillation).
+  Fit quality `corrM02 .9976–.9996`, `corrM05 .9978–.9996`, L/R .9956–.9992, spec cosine
+  .9992–.9998 (emulator), RMS 1.005–1.008, stereo match within ~.01.
+- **Mallet click**: residual broadband small (−30..−38 dB first 0.15 s, decays ~10–20 ms);
+  per-anchor click fields C2 fc2000 Q5 slow1 gain.0075; C3 2000/5/1/.0171; C4 3984/5/.4/.0214;
+  C5 3024/5/.4/.0275; B5 3471/2.5/.6/.0406; C6 3984/3.5/1/.0169; C7 5248/.6/1/.0305.
+- **Params (13)**: Volume, Tune, Brightness, Decay, Release, Attack, Mallet, Mallet Tone,
+  Shimmer, Stretch, Tone, Width, Room (indices/ranges same as Celesta; Hammer renamed
+  Mallet). Defaults [0.50,0.50,0.50,0.50,0.72,0.00,0.50,0.50,0.50,0.50,1.00,0.50,0.00] —
+  dry/neutral (Room 0, Tone 1 bypass, Attack 0, Mallet .5 = unity, Shimmer .5 = 1.0,
+  Stretch .5 = 1.0). Mallet scales fast modes tau<.06 s by .5+p and strike level 2p;
+  Mallet Tone scales click fc .4+1.2p and tilts fast modes ±6 dB/oct; Shimmer scales
+  partner/satellite modes .25+1.5p; Stretch scales ratios .85+.30p. Standard Celesta
+  cross-feedback room is available when dialed up.
+- **Measured match (built plugin, defaults)**: corrM02 .9976–.9996, corrM05 .9978–.9996,
+  L/R .9956–.9992, spec cosine .9923–.9993, RMS ratio 1.005–1.007, peak .959–1.038,
+  stereo corr .893–.960 vs recording .891–.958, attack/decay windows within a few %;
+  C7 tail >1 s ~−55 dB (residual ~0.2e-3). Fast canceling modes (C5/C6 max raw amp ~.52)
+  encode attack/beating and respond to Mallet/Shimmer by design; low-level ratio<.7 modes
+  cancel at defaults; C7 9.5× ~19.9 kHz omitted by 0.45·sr cutoff. Full report
+  `/tmp/marimba-fit/REPORT.md`.
+- **GUI** (`tools/marimba_gui.m`): 1040×660 hero window with ray-traced concert marimba —
+  two staggered rows of graduated rosewood bars with brass node pins, 25 golden J-curved
+  resonator tubes, walnut frame with brass brackets/plaque/casters, crossed crimson/ivory
+  yarn mallets on a warm stage (`tools/make_marimba_hero.py` -> `assets/marimba_hero.png/.jpg`
+  2080×1320, `.rgba` 1040×660; right scrim darkens from x≈495..605). 13 knobs 3-column grid
+  (top108, row82, index12 centered on row4), title "MARIMBA"/"ROSEWOOD BAR & RESONATOR
+  SYNTHESIZER"; TEST · STRIKE C4 (key60) + artwork click zone x30..560 y140..585; pulse
+  center (300,235). Linux helper dispatches `MODAL_GUI_TITLE=Marimba` -> kind `marimba`
+  with matching 13 defaults/formatters/hint.
 
 ### Church Organ (`tools/modal-churchorgan.blood`, `tools/churchorgan_gui.m`)
 
