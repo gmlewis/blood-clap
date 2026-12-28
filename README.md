@@ -15,7 +15,7 @@ synthesizer plugins** and **macOS desktop music tools**.
 | **SoundMatch.app**, **CLAP Harness.app**, **ScoreToDAW.app** | Supported and tested; `.app` bundles with icons | Blood sources compile, but the `pkg/ui` Linux desktop renderer needs wgpu-native and the apps are macOS-first (not GUI-tested end-to-end) |
 | C host validators (`tests/modal_host.c`, `tests/clap_host.c`, `clap-validator`) | Supported | Supported |
 
-**CLAP plugins are the cross-platform part of this repo.** The nine source-generated modal
+**CLAP plugins are the cross-platform part of this repo.** The ten source-generated modal
 plugins are built by Blood generators under `tools/` (Blood DSP + C CLAP shim + GUI), and the
 Linux GUI is a Blood `pkg/ui` helper embedded into the host X11 window. See
 [Building the modal CLAP plugins](#building-the-modal-clap-plugins-macos-and-linux) and
@@ -65,7 +65,7 @@ blood build scoretodaw.main -o scoretodaw_app
 ## Quick start (CLAP plugins, macOS and Linux)
 
 ```sh
-# Build ALL NINE modal plugins into ~/Documents/SoundMatch:
+# Build ALL TEN modal plugins into ~/Documents/SoundMatch:
 tools/build_modal_plugins.sh
 # ...or build them individually with Blood (Modal Gong uses the checked-in fit table):
 blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
@@ -76,6 +76,7 @@ blood run tools.modal_churchorgan.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_pipeorgan.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_marimba.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_vibraphone.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_dulcimer.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch
 # re-fit Modal Gong from a new recording instead (pure Blood; --release is faster):
 blood run --release tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
@@ -499,6 +500,57 @@ blood run tools.modal_vibraphone.main -- --out ~/Documents/SoundMatch
 - Add `--no-gui` for a headless build or `--no-build` to only write the generated project.
   Validate with `tools/validate_modal.sh <bundle>`.
 
+## Dulcimer (hammered-dulcimer string modal synth)
+
+A tuned hammered-dulcimer synthesizer fitted from seven recorded single notes
+(`DulcimerC2/C3/C4/C5/B5/C6/C7`, scientific pitch names; anchors at MIDI 36/48/60/72/83/84/96).
+Fit data is checked in at `assets/dulcimer_fit.json`.
+
+```sh
+blood run tools.modal_dulcimer.main -- --out ~/Documents/SoundMatch
+```
+
+- **Analysis**: A≈440, no pitch glide; long multi-string decay (T60 ≈ 3.0–3.8 s, individual
+  mode τ median 0.18–0.3 s). Low notes have weak fundamentals (C2/C3 fundamental ≈−25 dB,
+  C4 ≈−19 dB) with strong 2nd/4th harmonics, while B5/C6 fundamentals are strongest and C7
+  has a strong 2nd harmonic; strong inharmonic body/string partials appear (e.g.
+  ~6.22×/7.74× in B5/C6). Each harmonic is a dense cluster of 5–20 closely spaced
+  components (0.5–2 Hz splitting) from multiple strings — paired/multi-string beating, not
+  a global tremolo (per-harmonic modulation frequencies differ). Stereo L/R correlation
+  0.73–0.88. MP3 pre-echo (10–23 ms) excluded by pinned onsets.
+- **Model**: seven decaying modal tables (112 modes each × 32 voices; state 196608 bytes,
+  `AMP_SCALE=4.48`) with near-frequency partner modes + Shimmer capturing the multi-string
+  beating. ESPRIT was unstable on dense clusters, so fits use OMP (analytic dictionary: FFT
+  peaks ± offsets, 18 log τ values 0.012–2.5 s, K0=160) + coordinate refinement of
+  (freq, τ) + backward pruning to 112 + fine refinement, then global complex stereo LS
+  (ridge 1e-6, delay=0). Per-anchor band-limited SVF hammer click (gains 0.021–0.185,
+  fc 1674–4017 Hz, Q 0.5–5, slow 1.0); Room default 0 (recordings already contain room).
+- **Measured match** (built plugin, defaults, velocity 1): waveform correlation
+  **0.960–0.989** (2 ms+), L/R **0.943–0.983**, spectral cosine **0.945–0.987**
+  (Hann-windowed 0.05–1 s; emulator 0.975–0.992), RMS ratio **0.971–0.997**, peak ratio
+  **0.896–1.058**, stereo L/R correlation **0.84–0.92** vs recordings **0.79–0.89**;
+  attack/decay windows match within a few percent through 0.5 s. Tails beyond ~2.4 s run
+  slightly long in the quiet low notes (≤0.3×10⁻³ RMS absolute). C3/C4 are lowest in
+  correlation/spectral cosine because their many high partials are approximated by 112
+  modes; click noise gains trade a little waveform correlation for hammer energy.
+- **13 parameters**: Volume, Tune, Brightness, Decay, Release, Attack, Mallet, Mallet Tone,
+  Shimmer, Stretch, Tone, Width, Room. Defaults are dry/neutral: Volume .5, Tune .5,
+  Brightness .5, Decay .5, Release .72, Attack 0, Mallet .5 (hammer/fast transients unity),
+  Mallet Tone .5, Shimmer .5 (partner weight 1.0 — meaningful with 80–100 partners/anchor),
+  Stretch .5 (=1.0), Tone 1 bypass, Width .5, Room 0.
+- **GUI**: 1040×660 hero window with a ray-traced hammered dulcimer — figured amber-koa
+  trapezoid soundboard with rosewood bindings, purfling/marquetry, three carved rosette
+  soundholes, two staggered trapezoid rosewood bridges with boxwood saddles, 23 courses of
+  bronze-wound/steel strings over brass tuning pins and steel hitch pins, two crossed
+  bent-shaft maple hammers with teal/ivory yarn heads, dark walnut stand with brass sabots,
+  engraved DULCIMER plaque, warm stage lighting
+  (`tools/make_dulcimer_hero.py` → `assets/dulcimer_hero.png/.jpg/.rgba`). 13 knobs in a
+  3-column grid (Room centered on last row); **TEST · STRIKE C4** (key 60; clicking the
+  dulcimer also strikes C4). Linux Blood `pkg/ui` helper dispatches
+  `MODAL_GUI_TITLE=Dulcimer` as kind `dulcimer` (same 13 params/formatters as Marimba).
+- Add `--no-gui` for a headless build or `--no-build` to only write the generated project.
+  Validate with `tools/validate_modal.sh <bundle>`.
+
 ## Church Organ (sustained pipe-rank synth)
 
 A sustained multi-rank church organ synthesizer fitted from the seven supplied
@@ -617,7 +669,7 @@ tools/install_plugin.sh path/to/Some.clap user@host
 objects locally; the optional second argument is macOS/`scp`-oriented. CLAP Harness also scans
 `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, and `CLAP_PATH`.
 
-The modal plugins (`ModalGong.clap`, `OrchestralChimes.clap`, `HandbellChoir.clap`, `MusicBox.clap`, `Celesta.clap`, `ChurchOrgan.clap`, `PipeOrgan.clap`, `Marimba.clap`, `Vibraphone.clap`) are built by
+The modal plugins (`ModalGong.clap`, `OrchestralChimes.clap`, `HandbellChoir.clap`, `MusicBox.clap`, `Celesta.clap`, `ChurchOrgan.clap`, `PipeOrgan.clap`, `Marimba.clap`, `Vibraphone.clap`, `Dulcimer.clap`) are built by
 the generators above. SoundMatch plugins (`SoundMatch-bell-wav.clap`, `SoundMatch-pluck-wav.clap`)
 are generated from `testdata/bell.wav` and `testdata/pluck.wav` with SoundMatch.app or the headless
 trainer. In Bitwig: rescan plugins, add the instrument on an instrument track, play notes
@@ -733,7 +785,7 @@ cc -shared -Wl,--whole-archive libmgplugin.a -Wl,--no-whole-archive shim.o \
 Quick builds from the repo root (macOS or Linux with `blood` and a C compiler):
 
 ```sh
-# one command for all nine (Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ, Pipe Organ, Marimba, Vibraphone):
+# one command for all ten (Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ, Pipe Organ, Marimba, Vibraphone, Dulcimer):
 tools/build_modal_plugins.sh                 # -> ~/Documents/SoundMatch
 tools/build_modal_plugins.sh --no-gui /tmp/out
 
@@ -809,7 +861,7 @@ Both scripts compile the C host with `-lm -ldl` (needed on Linux) and, when `cla
 is on `PATH`, run it against the bundle/shared object; otherwise they print an install hint.
 
 `clap-validator` is optional: `cargo install --git https://github.com/free-audio/clap-validator --locked`.
-`tests/modal_host.c` adapts to each modal plugin's parameter count (12+; current 13 celesta or marimba/14 chimes/15 gong or vibraphone/16 music box/17 church organ or pipe organ/18 handbell params).
+`tests/modal_host.c` adapts to each modal plugin's parameter count (12+; current 13 celesta, marimba or dulcimer/14 chimes/15 gong or vibraphone/16 music box/17 church organ or pipe organ/18 handbell params).
 
 ## How it works
 
@@ -882,7 +934,7 @@ harness/                 CLAP Harness app (Blood UI + C host engine)
   harness_tests.blood
 modal_gui_linux/         Blood pkg/ui Linux plugin GUI helper (hero, knobs, TEST, IPC)
 tests/clap_host.c        standalone CLAP host harness for generated SoundMatch plugins
-tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell / MusicBox / Celesta / ChurchOrgan / PipeOrgan / Marimba / Vibraphone
+tests/modal_host.c       standalone CLAP host harness for ModalGong / Chimes / Handbell / MusicBox / Celesta / ChurchOrgan / PipeOrgan / Marimba / Vibraphone / Dulcimer
 tests/gui_host_linux.c   X11 CLAP GUI host for Linux modal GUI embedding/IPC tests
 tools/
   package.blood          workspace member for the Blood modal generators (entry: module.main)
@@ -912,6 +964,9 @@ tools/
   modal-vibraphone.blood vibraphone aluminum-bar modal generator (Cocoa/Blood UI)
   vibraphone_gui.m       Vibraphone Cocoa GUI (hero, knobs, Test)
   make_vibraphone_hero.py ray-traced vibraphone + motor/resonators hero renderer
+  modal-dulcimer.blood   hammered dulcimer string modal generator (Cocoa/Blood UI)
+  dulcimer_gui.m         Dulcimer Cocoa GUI (hero, knobs, Test)
+  make_dulcimer_hero.py  ray-traced hammered dulcimer + hammers hero renderer
   modal_shim.c.in        C CLAP shim template (Cocoa/Linux GUI or -DMG_NO_GUI)
   templates/             generated plugin/shim build templates (*.in)
   modal_gui.m/.h         Cocoa plugin UI (hero image, knobs, Test button)
@@ -936,6 +991,7 @@ assets/churchorgan_hero.* ray-traced 2x church organ facade/console hero embedde
 assets/pipeorgan_hero.*  ray-traced 2x rose-window pipe organ facade/console hero embedded in Pipe Organ GUI
 assets/marimba_hero.*    ray-traced 2x concert marimba + mallets hero embedded in Marimba GUI
 assets/vibraphone_hero.* ray-traced 2x vibraphone + motor/resonators hero embedded in Vibraphone GUI
+assets/dulcimer_hero.*   ray-traced 2x hammered dulcimer + hammers hero embedded in Dulcimer GUI
 assets/*_hero.rgba        1040x660 raw RGBA hero images uploaded by the Linux Blood GUI helper
                            (derived from the checked-in hero JPEGs with Pillow)
 assets/blood-clap-mascot.png  2048x2048 mascot: the three hero artworks around a blood drop

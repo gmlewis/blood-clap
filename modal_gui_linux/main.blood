@@ -63,7 +63,24 @@ fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
     s.hero_path = env_or("MODAL_GUI_HERO", "")
     let np = std.num.parse_u64(env_or("MODAL_GUI_NPARAMS", "0")) ?? 0u64
     let title_env = env_or("MODAL_GUI_TITLE", "")
-    if title_env == "Vibraphone" {
+    if title_env == "Dulcimer" {
+        s.kind = "dulcimer"
+        s.title = "DULCIMER"
+        s.subtitle = "HAMMERED DULCIMER STRING SYNTHESIZER"
+        add_param(mut s, "Volume", 0.50f32)
+        add_param(mut s, "Tune", 0.50f32)
+        add_param(mut s, "Brightness", 0.50f32)
+        add_param(mut s, "Decay", 0.50f32)
+        add_param(mut s, "Release", 0.72f32)
+        add_param(mut s, "Attack", 0.00f32)
+        add_param(mut s, "Mallet", 0.50f32)
+        add_param(mut s, "Mallet Tone", 0.50f32)
+        add_param(mut s, "Shimmer", 0.50f32)
+        add_param(mut s, "Stretch", 0.50f32)
+        add_param(mut s, "Tone", 1.00f32)
+        add_param(mut s, "Width", 0.50f32)
+        add_param(mut s, "Room", 0.00f32)
+    } else if title_env == "Vibraphone" {
         s.kind = "vibraphone"
         s.title = "VIBRAPHONE"
         s.subtitle = "ALUMINUM BAR & MOTOR TREMOLO SYNTHESIZER"
@@ -339,7 +356,7 @@ fn format_value(s: AppState, idx: u64, x: f32) -> str {
         if idx == 13u64 { return "${std.text.fmt_f32_fixed(map_log(p, 0.15f32, 2.5f32), 2u64)} Hz" }
         if idx == 14u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
         if idx == 15u64 { return "${std.text.fmt_f32_fixed(p * 100.0f32, 0u64)}%" }
-    } else if s.kind == "celesta" || s.kind == "marimba" || s.kind == "vibraphone" {
+    } else if s.kind == "celesta" || s.kind == "marimba" || s.kind == "vibraphone" || s.kind == "dulcimer" {
         if idx == 0u64 { return "${std.text.fmt_f32_fixed(p * 150.0f32, 0u64)}%" }
         if idx == 1u64 { return "${fmt_signed((p - 0.5f32) * 200.0f32, 0u64)} ct" }
         if idx == 2u64 { return "${fmt_signed((p - 0.5f32) * 24.0f32, 1u64)} dB/o" }
@@ -549,7 +566,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     size: .Md
                     radius: 10.0f32
                 }, .Dark, Msg.Test)
-                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else if s.kind == "musicbox" { "Click the music box or TEST to pluck C4" } else if s.kind == "celesta" { "Click the celesta or TEST to strike C4" } else if s.kind == "marimba" { "Click the marimba or TEST to strike C4" } else if s.kind == "vibraphone" { "Click the vibraphone or TEST to strike C4" } else if s.kind == "churchorgan" || s.kind == "pipeorgan" { "Click the organ or TEST to play C4" } else { "Click the handbell or TEST to strike C4" }
+                let hint = if s.kind == "chimes" { "Click the artwork or TEST to strike C4" } else if s.kind == "gong" { "Click the gong or TEST to strike D2" } else if s.kind == "musicbox" { "Click the music box or TEST to pluck C4" } else if s.kind == "celesta" { "Click the celesta or TEST to strike C4" } else if s.kind == "marimba" { "Click the marimba or TEST to strike C4" } else if s.kind == "vibraphone" { "Click the vibraphone or TEST to strike C4" } else if s.kind == "dulcimer" { "Click the dulcimer or TEST to strike C4" } else if s.kind == "churchorgan" || s.kind == "pipeorgan" { "Click the organ or TEST to play C4" } else { "Click the handbell or TEST to strike C4" }
                 v.text("hint", hint, footer_st)
             }
         }

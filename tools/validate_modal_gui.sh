@@ -1,6 +1,6 @@
 #!/bin/sh
 # Validate a Linux modal plugin's Blood pkg/ui GUI (embedding + knob IPC) under Xvfb.
-#   tools/validate_modal_gui.sh path/to/HandbellChoir.clap or path/to/MusicBox.clap or path/to/Celesta.clap or path/to/ChurchOrgan.clap or path/to/PipeOrgan.clap or path/to/Marimba.clap or path/to/Vibraphone.clap
+#   tools/validate_modal_gui.sh path/to/HandbellChoir.clap or path/to/MusicBox.clap or path/to/Celesta.clap or path/to/ChurchOrgan.clap or path/to/PipeOrgan.clap or path/to/Marimba.clap or path/to/Vibraphone.clap or path/to/Dulcimer.clap
 # Needs Xvfb, X11 headers (libx11-dev), optional xdotool for the knob click test, and a
 # working wgpu-native/Vulkan runtime (LIBGL/vulkan + LD_LIBRARY_PATH if not rpath'd).
 set -eu

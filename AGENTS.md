@@ -1,7 +1,7 @@
 # AGENTS.md — technical notes
 
 `blood-clap` is a Blood-language repo containing cross-platform CLAP 1.2.2 synthesizer plugins
-(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ, Pipe Organ, Marimba, Vibraphone) plus macOS desktop tools (SoundMatch, CLAP
+(Modal Gong, Orchestral Chimes, Handbell Choir, Music Box, Celesta, Church Organ, Pipe Organ, Marimba, Vibraphone, Dulcimer) plus macOS desktop tools (SoundMatch, CLAP
 Harness, ScoreToDAW). Plugin DSP is Blood; CLAP ABI shims are C; plugin GUIs are Cocoa on macOS
 and a Blood `pkg/ui` helper on Linux.
 
@@ -18,7 +18,7 @@ blood build clap_harness.main -o clap_harness
 blood build scoretodaw.main -o scoretodaw_app
 tools/build_apps.sh
 
-tools/build_modal_plugins.sh   # all nine modal plugins -> ~/Documents/SoundMatch
+tools/build_modal_plugins.sh   # all ten modal plugins -> ~/Documents/SoundMatch
 blood run tools.modal_chimes.main   -- --out ~/Documents/SoundMatch
 blood run tools.modal_handbell.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_musicbox.main -- --out ~/Documents/SoundMatch
@@ -27,6 +27,7 @@ blood run tools.modal_churchorgan.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_pipeorgan.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_marimba.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_vibraphone.main -- --out ~/Documents/SoundMatch
+blood run tools.modal_dulcimer.main -- --out ~/Documents/SoundMatch
 blood run tools.modal_gong.main     -- --out ~/Documents/SoundMatch   # uses assets/modal_gong_fit.json
 blood run tools.modal_gong.main -- path/to/gong-hit.wav --strike 0.56 --out ~/Documents/SoundMatch
 # add --no-gui for headless builds or --no-build to only generate the project
@@ -174,7 +175,7 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
   `ui.app`, `ui.desktop` with `allow_ffi: true`. Local workspace deps refuse `allow_callbacks`;
   plain `allow_ffi: true` suffices. `tools/package.blood` (`name: "tools"`, `src: "."`) is a
   Blood-only package of standalone generator mains (`tools.modal_gong.main`,
-  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`, `tools.modal_celesta.main`, `tools.modal_churchorgan.main`, `tools.modal_pipeorgan.main`, `tools.modal_marimba.main`, `tools.modal_vibraphone.main`) with the same caps.
+  `tools.modal_chimes.main`, `tools.modal_handbell.main`, `tools.modal_musicbox.main`, `tools.modal_celesta.main`, `tools.modal_churchorgan.main`, `tools.modal_pipeorgan.main`, `tools.modal_marimba.main`, `tools.modal_vibraphone.main`, `tools.modal_dulcimer.main`) with the same caps.
 - Tests needing files/processes use `provide { std.sys.Host } { ... }`. Non-entry mains should
   put needs on a private `fn run() needs { ... }` called inside `provide { std.sys.Host } { run() }`;
   putting needs directly on a non-entry main can force every Host capability.
@@ -263,14 +264,14 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 
 Generators are pure Blood scripts in the `tools` workspace package (`tools/package.blood`):
 `tools/modal-gong.blood`, `tools/modal-chimes.blood`, `tools/modal-handbell.blood`,
-`tools/modal-musicbox.blood`, `tools/modal-celesta.blood`, `tools/modal-churchorgan.blood`, `tools/modal-pipeorgan.blood`, `tools/modal-marimba.blood`, `tools/modal-vibraphone.blood`, sharing
+`tools/modal-musicbox.blood`, `tools/modal-celesta.blood`, `tools/modal-churchorgan.blood`, `tools/modal-pipeorgan.blood`, `tools/modal-marimba.blood`, `tools/modal-vibraphone.blood`, `tools/modal-dulcimer.blood`, sharing
 `tools/modal-common.blood` and `tools/modal-linux-gui.blood`, run via
 `blood run tools.modal_gong.main -- ...` etc. Generated-file templates live in
 `tools/templates/*.in` (`modal_*_plugin.blood.in`, `package.blood.in`, `info.plist.in`,
 `build.sh.in`, `build_gui.sh.in`); shared C shim template `tools/modal_shim.c.in`; Cocoa GUI
-`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`/`celesta_gui.m`/`churchorgan_gui.m`/`pipeorgan_gui.m`/`marimba_gui.m`/`vibraphone_gui.m`; Linux GUI backend
+`tools/modal_gui.m/.h` (gong) and `chimes_gui.m`/`handbell_gui.m`/`musicbox_gui.m`/`celesta_gui.m`/`churchorgan_gui.m`/`pipeorgan_gui.m`/`marimba_gui.m`/`vibraphone_gui.m`/`dulcimer_gui.m`; Linux GUI backend
 `tools/modal_gui_linux.c` + helper package `modal_gui_linux/`; staging helper
-`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all nine. Artwork
+`tools/modal-linux-gui.blood`. `tools/build_modal_plugins.sh` runs all ten. Artwork
 renderers (`tools/make_*.py`, `make_icons.py`, `make_blood_clap_mascot.py`) remain Python +
 numpy/Pillow and are optional (outputs checked in).
 
@@ -301,7 +302,7 @@ numpy/Pillow and are optional (outputs checked in).
     -lpthread -o dist/<Name>.clap`.
 - **Linux Blood `pkg/ui` GUI**:
   - `modal_gui_linux/main.blood` is a Blood `pkg/ui` helper executable. It reads
-    `MODAL_GUI_NPARAMS` (14 chimes/15 gong or vibraphone/16 music box/13 celesta or marimba/17 church organ or pipe organ/18 handbell) + `MODAL_GUI_TITLE` for same-count disambiguation (`Marimba`, `Vibraphone`, `Pipe Organ`), `MODAL_GUI_DIR`, optional
+    `MODAL_GUI_NPARAMS` (14 chimes/15 gong or vibraphone/16 music box/13 celesta, marimba or dulcimer/17 church organ or pipe organ/18 handbell) + `MODAL_GUI_TITLE` for same-count disambiguation (`Marimba`, `Vibraphone`, `Dulcimer`, `Pipe Organ`), `MODAL_GUI_DIR`, optional
     `MODAL_GUI_HERO` (1040×660 raw RGBA). A custom Runner loop uploads hero via
     `ui.WindowHost.image(handle,...)` from `Runner.window_handle`, draws a 3-column knob grid
     with custom `paint_knob` canvas and Cocoa-equivalent value formatters, artwork click +
@@ -332,7 +333,7 @@ numpy/Pillow and are optional (outputs checked in).
     `BLOOD_CC` is unset; if build fails or `--no-gui`, generators fall back to headless.
   - Raw hero assets `assets/*_hero.rgba` are 1040×660 RGBA (2.7 MB each), derived from the
     hero JPEGs with Pillow.
-  - Validation: `tests/modal_host.c` adapts to 12+ params (current 13 celesta or marimba/14 chimes/15 gong or vibraphone/16 music/17 organ or pipe organ/18 handbell; audio, stereo, hold, note-off
+  - Validation: `tests/modal_host.c` adapts to 12+ params (current 13 celesta, marimba or dulcimer/14 chimes/15 gong or vibraphone/16 music/17 organ or pipe organ/18 handbell; audio, stereo, hold, note-off
     damping, params, state MGP1, preset-load); `tools/validate_modal.sh` compiles it with
     `-lm -ldl` and runs `clap-validator`. `tools/validate_modal_gui.sh` compiles
     `tests/gui_host_linux.c` (`-lX11 -lm -ldl`) and under `xvfb-run` creates a parent X11
@@ -363,7 +364,7 @@ numpy/Pillow and are optional (outputs checked in).
   Info.plist,build.sh,modal_fit.json}`. The shipped gong's original fitted mode table is
   checked in at `assets/modal_gong_fit.json` (64 modes, `sr=48000`, `strike_t=0.56`,
   `root_hz=73.416`, `snr_db=8.14`; JSON fields `freq/oct/tau/a/b/gimL/greL/gimR/greR`). Running
-  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all nine
+  `tools.modal_gong.main` with no TARGET (or `--fit-json FILE`) rebuilds from that table; templates live in `tools/templates/`. `tools/build_modal_plugins.sh [--no-gui] [OUT_DIR]` rebuilds all ten
   plugins. Short target window (~0.44 s) limits decay accuracy; an isolated hit and
   multi-window nonlinear fit improve fits.
 - **DSP**: 64 modes × 32 voices, complex rotation `(re,im) *= (cw,sw)` with decay folded into
@@ -685,6 +686,46 @@ numpy/Pillow and are optional (outputs checked in).
   TEST · STRIKE C4 (key60) + artwork click x25..562 y135..600; pulse center (295,265).
   Linux helper dispatches `MODAL_GUI_TITLE=Vibraphone` -> kind `vibraphone` with matching
   15 defaults/formatters (motor rate display map_log 1.5–11.7 Hz, depth p*200%).
+
+### Dulcimer (`tools/modal-dulcimer.blood`, `tools/dulcimer_gui.m`)
+
+- **Hammered-dulcimer modal model**: `assets/dulcimer_fit.json` holds seven anchors at
+  scientific MIDI keys 36/48/60/72/83/84/96 (C2..C7), 112 modes each, same schema as
+  Marimba/Celesta (no motor). Analysis: A≈440, no glide; T60 3.0–3.8 s, median mode tau
+  0.18–0.3 s; low notes have weak fundamentals (C2/C3 h1 ≈−25 dB, C4 ≈−19 dB) with strong
+  2x/4x harmonics, B5/C6 fundamental strongest, C7 strong 2x; strong inharmonic body/string
+  partials (~6.22x/7.74x in B5/C6). Each harmonic is 5–20 closely spaced components
+  (0.5–2 Hz split) from multiple strings — no global tremolo (per-harmonic mod frequencies
+  differ); partner modes + Shimmer capture beating. Stereo L/R corr .73–.88; MP3 pre-echo
+  10–23 ms excluded.
+- **Fit method**: ESPRIT unstable on dense clusters; used OMP analytic dictionary (FFT peaks
+  ± offsets, 18 log taus 0.012–2.5 s, K0=160) + coordinate refinement of (freq,tau) +
+  backward pruning to 112 + fine refinement, then global complex stereo LS (ridge 1e-6,
+  delay=0). Export Marimba conventions: AMP_SCALE=4.48, MODAL_GAIN=.30, phase −freq/sr,
+  partner flags 4.5% clusters, delay=0, rise=.0001, glide=0. Per-anchor click SVF:
+  C2 .0323@1674Hz Q5; C3 .0311@3600 Q5; C4 .0637@4017 Q2.5; C5 .1218@4017 Q1.2;
+  B5 .0214@3600 Q5; C6 .0244@4017 Q5; C7 .1851@3600 Q0.5 (all slow 1.0). Lower C7
+  noise_gain ~.10–.12 if waveform fidelity preferred over hammer click.
+- **Params (13)**: Volume, Tune, Brightness, Decay, Release, Attack, Mallet, Mallet Tone,
+  Shimmer, Stretch, Tone, Width, Room; defaults
+  [.50,.50,.50,.50,.72,0,.50,.50,.50,.50,1.0,.50,0] (dry/neutral; Shimmer .5 optimum;
+  Brightness=1 gives huge HF boost due many high partials). STATE_BYTES=196608.
+- **Measured match (built plugin, defaults)**: corrM02 .960–.989, L/R .943–.983, spectral
+  cosine .945–.987 (Hann 0.05–1 s; emulator .975–.992), RMS .971–.997, peak .896–1.058,
+  stereo new/ref .84–.92/.79–.89, attack/decay windows within a few % through .5 s; tails
+  >2.4 s slightly long in quiet low notes (≤.3e-3 RMS absolute). C3/C4 lowest (dense high
+  partials vs 112-mode cap). Report `/tmp/dulcimer-fit/REPORT.md`.
+- **GUI** (`tools/dulcimer_gui.m`): 1040×660 hero with ray-traced hammered dulcimer —
+  figured amber-koa trapezoid soundboard, rosewood bindings/purfling/marquetry, three carved
+  rosette soundholes, two staggered trapezoid bridges with boxwood saddles, 23 courses of
+  bronze-wound/steel strings over brass tuning pins/steel hitch pins, crossed bent-shaft
+  maple hammers with teal/ivory yarn heads, walnut stand with brass sabots, engraved
+  DULCIMER plaque (`tools/make_dulcimer_hero.py` -> `assets/dulcimer_hero.png/.jpg`
+  2080×1320, `.rgba` 1040×660; artwork x≈9..556 y≈196..588; right scrim dark x≈560+).
+  13 knobs 3-column grid (top108, row82, index12 centered row4), title
+  "DULCIMER"/"HAMMERED DULCIMER STRING SYNTHESIZER"; TEST · STRIKE C4 (key60) + click zone
+  x12..556 y198..586; pulse center (282,262). Linux helper dispatches
+  `MODAL_GUI_TITLE=Dulcimer` -> kind `dulcimer` with Marimba's 13 defaults/formatters/hint.
 
 ### Church Organ (`tools/modal-churchorgan.blood`, `tools/churchorgan_gui.m`)
 
