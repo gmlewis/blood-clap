@@ -168,9 +168,12 @@ flattened copy for `host_engine.c` (keep in sync). Key shapes:
 ## Workspace and dependencies
 
 - Required Blood packages are vendored under `pkg/` (`ui` plus nested `app`/`desktop`/`tokens`/
-  `authority`/`doc`/`handoff`/`render_plan`, and `abi`, `gpu`, `motion`, `verify`; unused
-  nested package dirs removed). Do not rely on `blood pkg add`; it clones the whole Blood
-  repository and can fail on slow networks.
+  `authority`/`doc`/`handoff`/`render_plan`, and `abi`, `color`, `gpu`, `motion`, `verify`;
+  unused nested package dirs removed), synced from anomalyco/blood v0.0.26. Omitted:
+  `ui/android`, `ui/examples`, `ui/terminal`, `ui/web`, `abi/export_tests`, and
+  `ui/app/guide_tests.blood` (it only checks because no other workspace package depends on
+  `ui.app`). Do not rely on `blood pkg add`; it clones the whole Blood repository and can
+  fail on slow networks.
 - `workspace.blood`: `members: ["pkg/**", ".", "harness", "harness_logic", "scoretodaw",
   "modal_gui_linux", "tools", "note_monotonic"]` — root `"."` is required or `src/` is ignored. Root `package.blood` has `src:
   "src"` and caps `.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio`; deps `ui`,
@@ -1147,5 +1150,5 @@ LICENSE                  Apache License 2.0 for this repository
   Apple-only; plugin scan includes Linux CLAP dirs. Linux desktop UI (`pkg/ui`) requires
   wgpu-native v29 headers/libs and dev packages; the desktop apps remain macOS-first (Linux
   sources compile, but GUI is not supported out of the box).
-- **Blood versions**: tested with Blood 0.0.24 (Linux) and 0.0.25 (macOS); the C ABI notes
-  above also apply to 0.0.23.
+- **Blood versions**: tested with Blood 0.0.24 (Linux) and 0.0.25–0.0.26 (macOS); the C ABI
+  notes above also apply to 0.0.23.

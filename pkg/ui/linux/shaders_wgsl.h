@@ -1,3 +1,5 @@
+#pragma once
+
 // C23 #embed when the compiler supports it (Clang 19+); otherwise a checked-in byte array so
 // older Clang/GCC can still build the wgpu renderer.
 #if defined(__clang__) && __clang_major__ >= 19

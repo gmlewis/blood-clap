@@ -298,7 +298,7 @@ host engine rather than its window). The Cocoa plugin GUIs (`gui.m`) are macOS-o
 
 ## Requirements
 
-- **macOS** 15+ on Apple Silicon (tested with Blood 0.0.23, 0.0.24, and 0.0.25) or **Linux
+- **macOS** 15+ on Apple Silicon (tested with Blood 0.0.23, 0.0.24, 0.0.25, and 0.0.26) or **Linux
   x86-64** (tested on Mint 22.3/Ubuntu 24.04 with Blood 0.0.24), plus Clang 16+ (or GCC 13+ on
   Linux), `cc`, `uname`, and a POSIX shell. `blood` is found at `~/.local/bin/blood`,
   `~/.blood/bin/blood`, or on `PATH`; set `BLOOD` to override. The generated modal `build.sh`
@@ -498,7 +498,7 @@ Third-party components and provenance:
 - `vendor/clap/` and `harness/clap/` contain the official CLAP 1.2.2 headers, © Alexandre BIQUE,
   MIT License — see `vendor/clap/LICENSE` (and `harness/clap/LICENSE`).
 - `pkg/` contains vendored Blood packages copied from
-  [anomalyco/blood](https://github.com/anomalyco/blood), MIT License — see `pkg/LICENSE.blood`.
+  [anomalyco/blood](https://github.com/anomalyco/blood) v0.0.26, MIT License — see `pkg/LICENSE.blood`.
 - `testdata/bell.wav` and `testdata/pluck.wav` are small audio fixtures used by tests.
 - No third-party audio recordings are included. Fitted parameter data is checked in at
   `assets/modal_gong_fit.json` (Modal Gong), `assets/handbell_fit.json` (Handbell Choir, four
