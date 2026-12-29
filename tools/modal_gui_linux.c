@@ -98,18 +98,20 @@ static void *poller_thread(void *arg) {
          if (fgets(line, sizeof(line), ef)) {
             unsigned long seq = 0;
             char kind = 0;
-            if (sscanf(line, "%lu %c", &seq, &kind) == 2 && seq > g->last_event_seq) {
+            int consumed = 0;
+            if (sscanf(line, "%lu %c%n", &seq, &kind, &consumed) == 2 && seq > g->last_event_seq) {
+               const char *rest = line + consumed;
                if (kind == 'P') {
                   unsigned idx = 0;
                   double val = 0.0;
-                  if (sscanf(line, "%*lu %*c %u %lf", &idx, &val) == 2 && idx < g->n_params) {
+                  if (sscanf(rest, "%u %lf", &idx, &val) == 2 && idx < g->n_params) {
                      if (g->cb.set_param) g->cb.set_param(g->cb.ctx, idx, val);
                      got_event = 1;
                   }
                } else if (kind == 'T') {
                   int key = 60;
                   double vel = 1.0;
-                  if (sscanf(line, "%*lu %*c %d %lf", &key, &vel) >= 1) {
+                  if (sscanf(rest, "%d %lf", &key, &vel) >= 1) {
                      if (g->cb.test_note) g->cb.test_note(g->cb.ctx, key, vel);
                      got_event = 1;
                   }
@@ -137,6 +139,17 @@ static void *poller_thread(void *arg) {
    return NULL;
 }
 
+static void make_sibling_path(char *dst, size_t cap, const char *dir, const char *base, const char *suffix) {
+   size_t dl = strlen(dir), bl = strlen(base), sl = strlen(suffix);
+   if (dl + bl + sl >= cap) {
+      if (cap > 0u) dst[0] = 0;
+      return;
+   }
+   memcpy(dst, dir, dl);
+   memcpy(dst + dl, base, bl);
+   memcpy(dst + dl + bl, suffix, sl + 1u);
+}
+
 static void find_siblings(mg_gui *g) {
    Dl_info info;
    if (!dladdr((void *)&mg_gui_create, &info) || !info.dli_fname) return;
@@ -151,8 +164,8 @@ static void find_siblings(mg_gui *g) {
    if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1u;
    memcpy(dir, path, dlen);
    dir[dlen] = 0;
-   snprintf(g->helper_path, sizeof(g->helper_path), "%s%s-gui", dir, base);
-   snprintf(g->hero_path, sizeof(g->hero_path), "%s%s.rgba", dir, base);
+   make_sibling_path(g->helper_path, sizeof(g->helper_path), dir, base, "-gui");
+   make_sibling_path(g->hero_path, sizeof(g->hero_path), dir, base, ".rgba");
 }
 
 mg_gui *mg_gui_create(const mg_gui_callbacks *cb) {
